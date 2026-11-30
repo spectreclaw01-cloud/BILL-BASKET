@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bill-basket-shell-v2';
+const CACHE_NAME = 'bill-basket-shell-v4';
 const APP_SHELL = [
   './',
   './index.html',
@@ -12,6 +12,37 @@ const APP_SHELL = [
   './assets/icon-512.png',
   './assets/receipt-placeholder.svg'
 ];
+
+async function networkFirst(request) {
+  try {
+    const response = await fetch(request);
+    if (response.ok) {
+      const cache = await caches.open(CACHE_NAME);
+      await cache.put(request, response.clone());
+    }
+    return response;
+  } catch (error) {
+    const cached = await caches.match(request);
+    if (cached) return cached;
+    if (request.mode === 'navigate') {
+      const fallback = await caches.match('./index.html');
+      if (fallback) return fallback;
+    }
+    throw error;
+  }
+}
+
+async function staleWhileRevalidate(request) {
+  const cached = await caches.match(request);
+  const update = fetch(request).then(async (response) => {
+    if (response.ok) {
+      const cache = await caches.open(CACHE_NAME);
+      await cache.put(request, response.clone());
+    }
+    return response;
+  }).catch(() => undefined);
+  return cached || update;
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
@@ -35,28 +66,5 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
-
-  event.respondWith((async () => {
-    const cached = await caches.match(request);
-    if (cached) {
-      fetch(request).then((response) => {
-        if (response.ok) caches.open(CACHE_NAME).then((cache) => cache.put(request, response.clone()));
-      }).catch(() => undefined);
-      return cached;
-    }
-    try {
-      const response = await fetch(request);
-      if (response.ok) {
-        const cache = await caches.open(CACHE_NAME);
-        cache.put(request, response.clone());
-      }
-      return response;
-    } catch (error) {
-      if (request.mode === 'navigate') {
-        const fallback = await caches.match('./index.html');
-        if (fallback) return fallback;
-      }
-      throw error;
-    }
-  })());
+  event.respondWith(request.mode === 'navigate' ? networkFirst(request) : staleWhileRevalidate(request));
 });
