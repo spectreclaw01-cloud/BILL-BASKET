@@ -2568,7 +2568,7 @@
     $('#item-qty-input').value = itemDraft.qty || 1;
     $('#item-price-input').value = Number(itemDraft.price || 0).toFixed(2);
     $('#item-basket-input').value = itemDraft.assignedTo || '';
-    $('#item-photo-preview').src = itemDraft.image || productImage(itemDraft.name);
+    $('#item-photo-preview').src = safeImageSrc(itemDraft.image, productImage(itemDraft.name));
     const modal = $('#item-modal');
     if (!modal.open) modal.showModal();
     window.setTimeout(() => $('#item-name-input').focus(), 30);
