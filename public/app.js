@@ -1,6 +1,15 @@
 (() => {
   'use strict';
 
+  const DOMPurify = window.DOMPurify;
+  const PURIFY_CONFIG = Object.freeze({
+    USE_PROFILES: { html: true, svg: true, svgFilters: true },
+    ADD_ATTR: ['target']
+  });
+  if (!DOMPurify || typeof DOMPurify.sanitize !== 'function') {
+    throw new Error('HTML sanitizer unavailable.');
+  }
+
   const STORAGE_KEY = 'billBasketState.v3';
   const MEDIA_DB = 'billBasketMedia.v3';
   const MEDIA_STORE = 'receiptImages';
@@ -115,6 +124,26 @@
       .replaceAll('>', '&gt;')
       .replaceAll('"', '&quot;')
       .replaceAll("'", '&#039;');
+  }
+
+  function safeCssColor(value, fallback = '#60736b') {
+    const color = String(value || '').trim();
+    return /^#[0-9a-f]{6}$/i.test(color) ? color : fallback;
+  }
+
+  function normalizeEntityId(value, prefix = 'id') {
+    const token = String(value || '')
+      .trim()
+      .replace(/[^a-z0-9_-]+/gi, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 80);
+    return token || uid(prefix);
+  }
+
+  function safeMemberInitial(value, fallback = '?') {
+    const initial = String(value || '').trim().charAt(0).toUpperCase();
+    return /^[A-Z0-9]$/u.test(initial) ? initial : fallback;
   }
 
   function formatCurrency(value) {
@@ -333,7 +362,74 @@
   }
 
   function normalizeBasketId(value) {
-    return LEGACY_BASKET_IDS[String(value || '')] || String(value || '');
+    const mapped = LEGACY_BASKET_IDS[String(value || '')] || String(value || '');
+    const token = mapped.trim().replace(/[^a-z0-9_-]+/gi, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 80);
+    return token || '';
+  }
+
+  function normalizePaymentStatus(value) {
+    return {
+      house: value?.house === 'paid' ? 'paid' : 'pending',
+      ...Object.fromEntries(Object.entries(value && typeof value === 'object' ? value : {}).map(([id, status]) => [
+        normalizeBasketId(id),
+        status === 'paid' ? 'paid' : 'pending'
+      ]))
+    };
+  }
+
+  function normalizeReceipt(receipt) {
+    const items = (Array.isArray(receipt?.items) ? receipt.items : []).slice(0, 500).map((item) => ({
+      ...item,
+      id: normalizeEntityId(item?.id, 'item'),
+      name: String(item?.name || '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 240),
+      price: roundMoney(Math.max(0, Number(item?.price) || 0)),
+      qty: Math.max(1, Math.min(999, Number(item?.qty) || 1)),
+      assignedTo: normalizeBasketId(item?.assignedTo),
+      confirmed: Boolean(item?.confirmed)
+    }));
+    return {
+      ...receipt,
+      id: normalizeEntityId(receipt?.id, 'receipt'),
+      merchant: String(receipt?.merchant || '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 200),
+      date: /^\d{4}-\d{2}-\d{2}$/.test(String(receipt?.date || '')) ? receipt.date : localISO(),
+      status: receipt?.status === 'complete' ? 'complete' : 'review',
+      total: roundMoney(Math.max(0, Number(receipt?.total) || 0)),
+      items,
+      paymentStatus: normalizePaymentStatus(receipt?.paymentStatus)
+    };
+  }
+
+  function normalizeRecurringCharge(charge) {
+    const frequencies = new Set(Object.keys(FREQUENCY_LABELS));
+    const categories = new Set(Object.keys(RECURRING_CATEGORY_META));
+    return {
+      ...charge,
+      id: normalizeEntityId(charge?.id, 'recurring'),
+      name: String(charge?.name || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 120),
+      amount: roundMoney(Math.max(0, Number(charge?.amount) || 0)),
+      basketId: normalizeBasketId(charge?.basketId) || 'house',
+      category: categories.has(charge?.category) ? charge.category : 'other',
+      frequency: frequencies.has(charge?.frequency) ? charge.frequency : 'monthly',
+      firstDueDate: /^\d{4}-\d{2}-\d{2}$/.test(String(charge?.firstDueDate || '')) ? charge.firstDueDate : localISO(),
+      endDate: /^\d{4}-\d{2}-\d{2}$/.test(String(charge?.endDate || '')) ? charge.endDate : '',
+      note: String(charge?.note || '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 500),
+      active: charge?.active !== false,
+      paidDates: Array.isArray(charge?.paidDates)
+        ? charge.paidDates.filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(String(date))).slice(0, 1000)
+        : []
+    };
+  }
+
+  function normalizeReminderSchedule(schedule) {
+    return {
+      ...schedule,
+      id: normalizeEntityId(schedule?.id, 'reminder'),
+      personId: normalizeBasketId(schedule?.personId),
+      email: String(schedule?.email || '').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 160),
+      dayOfMonth: Math.max(1, Math.min(31, Number(schedule?.dayOfMonth) || 1)),
+      active: schedule?.active !== false,
+      lastSendError: String(schedule?.lastSendError || '').slice(0, 500)
+    };
   }
 
   function normalizeMembers(members) {
@@ -342,18 +438,18 @@
     const normalized = source.slice(0, 6).map((member, index) => {
       const fallback = DEFAULT_MEMBERS.find((entry) => entry.id === member.id) || {};
       const palette = MEMBER_PALETTE[index % MEMBER_PALETTE.length];
-      const name = String(member.name || fallback.name || `Person ${index + 1}`).trim() || `Person ${index + 1}`;
+      const name = String(member.name || fallback.name || `Person ${index + 1}`).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 64) || `Person ${index + 1}`;
       return {
         ...fallback,
         ...member,
-        id: normalizeBasketId(member.id || uid('member')),
+        id: normalizeBasketId(member.id || uid('member')) || uid('member'),
         name,
         label: name,
-        email: String(member.email || ''),
-        initial: String(member.initial || name.charAt(0) || '?').slice(0, 1).toUpperCase(),
-        color: member.color || fallback.color || palette.color,
-        soft: member.soft || fallback.soft || palette.soft,
-        role: member.role || (index === 0 ? 'house' : 'member'),
+        email: String(member.email || '').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 160),
+        initial: safeMemberInitial(member.initial || fallback.initial || name),
+        color: safeCssColor(member.color, safeCssColor(fallback.color, palette.color)),
+        soft: safeCssColor(member.soft, safeCssColor(fallback.soft, palette.soft)),
+        role: index === 0 ? 'house' : 'member',
         description: index === 0 ? 'Shared home items' : `${name}’s items`
       };
     }).filter((member) => {
@@ -383,10 +479,10 @@
       loaded.calendarMonth = loaded.calendarMonth || monthStartISO();
       loaded.selectedDate = loaded.selectedDate || localISO();
       loaded.recurringCharges = Array.isArray(loaded.recurringCharges)
-        ? loaded.recurringCharges.map((charge) => ({ ...charge, basketId: normalizeBasketId(charge.basketId) }))
+        ? loaded.recurringCharges.map(normalizeRecurringCharge)
         : [];
       loaded.reminderSchedules = Array.isArray(loaded.reminderSchedules)
-        ? loaded.reminderSchedules.map((schedule) => ({ ...schedule, personId: normalizeBasketId(schedule.personId) }))
+        ? loaded.reminderSchedules.map(normalizeReminderSchedule)
         : [];
       loaded.emailSettings = loaded.emailSettings && typeof loaded.emailSettings === 'object'
         ? { serviceId: '', templateId: '', publicKey: '', fromName: 'Bill Basket', autoSend: true, ...loaded.emailSettings }
@@ -397,12 +493,9 @@
       loaded.contactEmails = { ...legacyContactEmails, ...memberEmails };
       loaded.receipts = loaded.receipts
         .filter((receipt) => receipt && !String(receipt.id || '').startsWith('sample-'))
-        .map((receipt) => ({
-          ...receipt,
-          items: (Array.isArray(receipt.items) ? receipt.items : []).map((item) => ({ ...item, assignedTo: normalizeBasketId(item.assignedTo) })),
-          total: Number(receipt.total) || 0,
-          paymentStatus: { ...defaultPaymentStatus(), ...Object.fromEntries(Object.entries(receipt.paymentStatus || {}).map(([id, value]) => [normalizeBasketId(id), value])) }
-        }));
+        .map(normalizeReceipt)
+        .filter((receipt) => receipt.id);
+      loaded.activeReceiptId = loaded.activeReceiptId ? normalizeEntityId(loaded.activeReceiptId, 'receipt') : null;
       if (!loaded.receipts.some((receipt) => receipt.id === loaded.activeReceiptId)) {
         loaded.activeReceiptId = null;
       }
@@ -462,16 +555,11 @@
 
   function applySharedState(shared) {
     const source = shared || {};
-    state.recurringCharges = Array.isArray(source.recurringCharges) ? source.recurringCharges : [];
-    state.reminderSchedules = Array.isArray(source.reminderSchedules) ? source.reminderSchedules : [];
+    state.recurringCharges = Array.isArray(source.recurringCharges) ? source.recurringCharges.map(normalizeRecurringCharge) : [];
+    state.reminderSchedules = Array.isArray(source.reminderSchedules) ? source.reminderSchedules.map(normalizeReminderSchedule) : [];
     state.members = normalizeMembers(source.members);
     state.contactEmails = source.contactEmails && typeof source.contactEmails === 'object' ? source.contactEmails : {};
-    state.receipts = (Array.isArray(source.receipts) ? source.receipts : []).map((receipt) => ({
-      ...receipt,
-      items: Array.isArray(receipt.items) ? receipt.items : [],
-      total: Number(receipt.total) || 0,
-      paymentStatus: { ...defaultPaymentStatus(), ...(receipt.paymentStatus || {}) }
-    }));
+    state.receipts = (Array.isArray(source.receipts) ? source.receipts : []).map(normalizeReceipt);
     BASKETS = state.members.map((member, index) => ({ ...member, label: member.name, description: index === 0 || member.role === 'house' ? 'Shared home items' : `${member.name}’s items` }));
     persistState({ remote: false });
   }
@@ -1016,7 +1104,7 @@
     const schedules = (state.reminderSchedules || []).filter((schedule) => BASKETS.some((member) => member.id === schedule.personId));
     if (!schedules.length) {
       container.className = 'monthly-reminders-card is-empty';
-      container.innerHTML = `
+      container.innerHTML = DOMPurify.sanitize(`
         <div class="monthly-reminder-head">
           <div><span class="section-kicker">Auto reminders</span><h2>Monthly nudge queue</h2></div>
           <div class="monthly-reminder-head-actions">
@@ -1024,14 +1112,14 @@
             <button class="button button-outline" data-action="refresh-monthly-reminders">${icon('repeat')} Refresh pending</button>
           </div>
         </div>
-        <div class="monthly-reminders-empty">${icon('mail')}<div><strong>No monthly reminders yet</strong><p>Open any person’s Nudge email and turn on <b>Repeat every month</b>. ${configured ? 'Direct email sending is connected.' : 'Connect a sender to send automatically.'}</p></div></div>`;
+        <div class="monthly-reminders-empty">${icon('mail')}<div><strong>No monthly reminders yet</strong><p>Open any person’s Nudge email and turn on <b>Repeat every month</b>. ${configured ? 'Direct email sending is connected.' : 'Connect a sender to send automatically.'}</p></div></div>`, PURIFY_CONFIG);
       return;
     }
 
     const currentMonth = monthStartISO();
     const todayDay = parseLocalDate(localISO()).getDate();
     container.className = 'monthly-reminders-card';
-    container.innerHTML = `
+    container.innerHTML = DOMPurify.sanitize(`
       <div class="monthly-reminder-head">
         <div><span class="section-kicker">Auto reminders</span><h2>Monthly nudge queue</h2><p>Pending balances refresh automatically from receipts and recurring bills.</p></div>
         <div class="monthly-reminder-head-actions">
@@ -1053,23 +1141,23 @@
               : due
                 ? (configured && state.emailSettings?.autoSend !== false ? 'Auto-sending' : 'Ready to send')
                 : `Next ${formatDateShort(nextDate)}`;
-          return `<article class="monthly-reminder-item ${due && pending.total ? 'is-due' : ''}" style="--member-color:${member.color};--member-soft:${member.soft}">
+          return `<article class="monthly-reminder-item ${due && pending.total ? 'is-due' : ''}" style="--member-color:${safeCssColor(member.color)};--member-soft:${safeCssColor(member.soft, '#e4f3ed')}">
             <span class="basket-avatar">${escapeHtml(member.initial)}</span>
             <div class="monthly-reminder-copy"><strong>${escapeHtml(member.name)}</strong><span>${escapeHtml(schedule.email || 'Email not set')} · day ${schedule.dayOfMonth}${schedule.lastSendError ? ' · delivery error' : ''}</span></div>
             <div class="monthly-reminder-amount"><strong>${formatCurrency(pending.total)}</strong><span>${pending.receipts + pending.recurring} pending item${pending.receipts + pending.recurring === 1 ? '' : 's'}</span></div>
             <span class="monthly-reminder-status ${due && pending.total ? 'due' : ''}" ${schedule.lastSendError ? `title="${escapeHtml(schedule.lastSendError)}"` : ''}>${escapeHtml(status)}</span>
-            <button class="button button-outline monthly-prepare" data-action="prepare-monthly-reminder" data-schedule-id="${schedule.id}" ${pending.total ? '' : 'disabled'}>${icon('mail')} ${due ? 'Prepare email' : 'Preview email'}</button>
+            <button class="button button-outline monthly-prepare" data-action="prepare-monthly-reminder" data-schedule-id="${escapeHtml(schedule.id)}" ${pending.total ? '' : 'disabled'}>${icon('mail')} ${due ? 'Prepare email' : 'Preview email'}</button>
           </article>`;
         }).join('')}
       </div>
-      <p class="monthly-reminder-footnote">${configured ? (state.emailSettings?.autoSend !== false ? 'Auto-send is enabled while Bill Basket is open. Delivery results are saved on each reminder.' : 'Email sender is connected. Use Prepare email to send directly.') : 'Connect an email sender to send directly instead of opening your email app.'}</p>`;
+      <p class="monthly-reminder-footnote">${configured ? (state.emailSettings?.autoSend !== false ? 'Auto-send is enabled while Bill Basket is open. Delivery results are saved on each reminder.' : 'Email sender is connected. Use Prepare email to send directly.') : 'Connect an email sender to send directly instead of opening your email app.'}</p>`, PURIFY_CONFIG);
   }
 
   function toast(message, type = 'success') {
     if (!toastRegion) return;
     const element = document.createElement('div');
     element.className = `toast ${type}`;
-    element.innerHTML = `<svg><use href="#${type === 'error' ? 'i-info' : 'i-check'}"></use></svg><span>${escapeHtml(message)}</span>`;
+    element.innerHTML = DOMPurify.sanitize(`<svg><use href="#${type === 'error' ? 'i-info' : 'i-check'}"></use></svg><span>${escapeHtml(message)}</span>`, PURIFY_CONFIG);
     toastRegion.appendChild(element);
     window.setTimeout(() => {
       element.style.opacity = '0';
@@ -1168,11 +1256,11 @@
     if (householdSummary) householdSummary.textContent = `${BASKETS.length} baskets · 1 shared budget`;
     const householdAvatars = $('#household-avatars');
     if (householdAvatars) {
-      householdAvatars.innerHTML = BASKETS.slice(0, 4).map((basket) => `<span class="avatar" style="background:${basket.soft};color:${basket.color}">${escapeHtml(basket.initial)}</span>`).join('');
+      householdAvatars.innerHTML = DOMPurify.sanitize(BASKETS.slice(0, 4).map((basket) => `<span class="avatar" style="background:${safeCssColor(basket.soft, '#e4f3ed')};color:${safeCssColor(basket.color)}">${escapeHtml(basket.initial)}</span>`).join(''), PURIFY_CONFIG);
     }
     const basketLegend = $('#basket-legend');
     if (basketLegend) {
-      basketLegend.innerHTML = BASKETS.map((basket) => `<span><i style="background:${basket.color}"></i>${escapeHtml(basket.name)}</span>`).join('');
+      basketLegend.innerHTML = DOMPurify.sanitize(BASKETS.map((basket) => `<span><i style="background:${safeCssColor(basket.color)}"></i>${escapeHtml(basket.name)}</span>`).join(''), PURIFY_CONFIG);
     }
   }
 
@@ -1211,15 +1299,15 @@
     $('#month-summary-meta').textContent = `${monthReceipts.length} receipt${monthReceipts.length === 1 ? '' : 's'} · ${monthRecurring.length} recurring charge${monthRecurring.length === 1 ? '' : 's'} · ${formatCurrency(unassignedTotal)} unassigned`;
     const summaryMembers = $('#summary-members');
     if (summaryMembers) {
-      summaryMembers.innerHTML = BASKETS.map((basket) => {
+      summaryMembers.innerHTML = DOMPurify.sanitize(BASKETS.map((basket) => {
         const itemLabel = `${counts[basket.id]} item${counts[basket.id] === 1 ? '' : 's'}`;
         const recurringLabel = recurringCounts[basket.id] ? ` · ${recurringCounts[basket.id]} recurring` : '';
-        return `<div class="summary-person" style="--member-color:${basket.color};--member-soft:${basket.soft}">
+        return `<div class="summary-person" style="--member-color:${safeCssColor(basket.color)};--member-soft:${safeCssColor(basket.soft, '#e4f3ed')}">
           <span class="person-dot">${escapeHtml(basket.initial)}</span>
           <div><span>${escapeHtml(basket.name)}</span><strong>${formatCurrency(totals[basket.id])}</strong></div>
           <small>${itemLabel}${recurringLabel}</small>
         </div>`;
-      }).join('');
+      }).join(''), PURIFY_CONFIG);
     }
 
     renderRecurringStrip(monthStartISO(month), monthEndISO(month));
@@ -1240,7 +1328,7 @@
 
     if (!occurrences.length) {
       container.className = 'recurring-strip is-empty';
-      container.innerHTML = `
+      container.innerHTML = DOMPurify.sanitize(`
         <span class="recurring-strip-icon">${icon('repeat')}</span>
         <div class="recurring-strip-copy">
           <div class="recurring-strip-title"><strong>${hasCharges ? 'No recurring bills due here' : 'Add your repeating bills once'}</strong></div>
@@ -1249,13 +1337,13 @@
         <div class="recurring-strip-actions">
           ${hasCharges ? `<button class="text-button" data-view-link="recurring">Manage schedule</button>` : ''}
           <button class="button button-outline" data-action="open-recurring">${icon('plus')} Add recurring</button>
-        </div>`;
+        </div>`, PURIFY_CONFIG);
       return;
     }
 
     const displayed = occurrences.slice(0, 4);
     container.className = 'recurring-strip';
-    container.innerHTML = `
+    container.innerHTML = DOMPurify.sanitize(`
       <span class="recurring-strip-icon">${icon('repeat')}</span>
       <div class="recurring-strip-copy">
         <div class="recurring-strip-title">
@@ -1270,7 +1358,7 @@
       <div class="recurring-strip-actions">
         <strong>${formatCurrency(total)}</strong>
         <button class="button button-outline" data-view-link="recurring">View schedule</button>
-      </div>`;
+      </div>`, PURIFY_CONFIG);
   }
 
   function renderRecurringView() {
@@ -1291,13 +1379,13 @@
       if (basketTotals[occurrence.charge.basketId] !== undefined) basketTotals[occurrence.charge.basketId] += Number(occurrence.charge.amount || 0);
     });
 
-    summary.innerHTML = `
+    summary.innerHTML = DOMPurify.sanitize(`
       <article class="recurring-summary-card primary">
         <span class="recurring-summary-label">${icon('calendar')} Due this month</span>
         <strong>${formatCurrency(monthTotal)}</strong>
         <p>${thisMonthOccurrences.length} scheduled charge${thisMonthOccurrences.length === 1 ? '' : 's'} in ${formatMonth(localISO())}</p>
         <div class="recurring-summary-split">
-          ${BASKETS.map((basket) => `<span>${basket.label} ${formatCurrency(basketTotals[basket.id])}</span>`).join('')}
+          ${BASKETS.map((basket) => `<span>${escapeHtml(basket.label)} ${formatCurrency(basketTotals[basket.id])}</span>`).join('')}
         </div>
       </article>
       <article class="recurring-summary-card">
@@ -1309,13 +1397,13 @@
         <span class="recurring-summary-label">${icon('repeat')} Monthly baseline</span>
         <strong>${formatCurrency(monthlyEquivalent)}</strong>
         <p>${activeCharges.length} active recurring bill${activeCharges.length === 1 ? '' : 's'} normalized per month</p>
-      </article>`;
+      </article>`, PURIFY_CONFIG);
 
-    templates.innerHTML = RECURRING_TEMPLATES.map((template) => `
+    templates.innerHTML = DOMPurify.sanitize(RECURRING_TEMPLATES.map((template) => `
       <button class="recurring-template" data-action="use-recurring-template" data-template="${template.key}">
         <span class="recurring-category-icon category-${template.category}">${icon(template.icon)}</span>
         <span class="recurring-template-copy"><strong>${escapeHtml(template.name)}</strong><span>${escapeHtml(template.subtitle)}</span></span>
-      </button>`).join('');
+      </button>`).join(''), PURIFY_CONFIG);
 
     const charges = [...(state.recurringCharges || [])].sort((a, b) => {
       const aNext = nextRecurringDate(a) || '9999-12-31';
@@ -1325,7 +1413,7 @@
     });
 
     if (!charges.length) {
-      list.innerHTML = `
+      list.innerHTML = DOMPurify.sanitize(`
         <div class="recurring-empty">
           <div>
             ${recurringCategoryIcon('other', true)}
@@ -1333,16 +1421,19 @@
             <p>Start with rent, internet, PG&E, or parking. You can change the amount and due date at any time.</p>
             <button class="button button-primary" data-action="open-recurring">${icon('plus')} Add your first bill</button>
           </div>
-        </div>`;
+        </div>`, PURIFY_CONFIG);
       renderPriceWatch();
       return;
     }
 
-    list.innerHTML = charges.map((charge) => {
+    list.innerHTML = DOMPurify.sanitize(charges.map((charge) => {
       const nextDate = nextRecurringDate(charge);
       const paused = charge.active === false;
       const meta = recurringCategory(charge.category);
       const note = charge.note ? ` · ${escapeHtml(charge.note)}` : '';
+      const basket = BASKETS.find((member) => member.id === charge.basketId);
+      const basketColor = safeCssColor(basket?.color, '#60736b');
+      const basketSoft = safeCssColor(basket?.soft, '#eef2ed');
       return `
         <article class="recurring-row ${paused ? 'is-paused' : ''}">
           <div class="recurring-row-main">
@@ -1356,7 +1447,7 @@
             <span>Schedule</span>
             <strong>${escapeHtml(FREQUENCY_LABELS[charge.frequency] || 'Monthly')}</strong>
           </div>
-          <span class="recurring-basket-badge ${escapeHtml(charge.basketId)}" style="color:${BASKETS.find((member) => member.id === charge.basketId)?.color || 'var(--ink)'};background:${BASKETS.find((member) => member.id === charge.basketId)?.soft || '#eef2ed'}"><i></i>${escapeHtml(basketLabel(charge.basketId))}</span>
+          <span class="recurring-basket-badge ${escapeHtml(charge.basketId)}" style="color:${basketColor};background:${basketSoft}"><i></i>${escapeHtml(basketLabel(charge.basketId))}</span>
           <div class="recurring-row-next">
             <span>${paused ? 'Status' : nextDate ? 'Next due' : 'Status'}</span>
             <strong>${paused ? 'Paused' : nextDate ? formatDateShort(nextDate) : 'Ended'}</strong>
@@ -1370,14 +1461,14 @@
             <button class="icon-button" data-action="edit-recurring" data-recurring-id="${escapeHtml(charge.id)}" aria-label="Edit ${escapeHtml(charge.name)}" title="Edit">${icon('edit')}</button>
           </div>
         </article>`;
-    }).join('');
+    }).join(''), PURIFY_CONFIG);
     renderPriceWatch();
   }
 
   function renderWorkspace(receipt) {
     const container = $('#receipt-workspace');
     if (!receipt) {
-      container.innerHTML = `
+      container.innerHTML = DOMPurify.sanitize(`
         <div class="workspace-card">
           <div class="receipt-empty">
             <div>
@@ -1390,7 +1481,7 @@
               </div>
             </div>
           </div>
-        </div>`;
+        </div>`, PURIFY_CONFIG);
       return;
     }
 
@@ -1414,7 +1505,7 @@
           ? `${unconfirmed} item${unconfirmed === 1 ? '' : 's'} will be confirmed when you finalize.`
           : 'Everything is assigned and confirmed.';
 
-    container.innerHTML = `
+    container.innerHTML = DOMPurify.sanitize(`
       <div class="workspace-card ${isProcessing ? 'is-processing' : ''}">
         <header class="workspace-head">
           <div class="workspace-heading">
@@ -1480,7 +1571,7 @@
           </div>
         </footer>
         ${isProcessing ? ocrOverlayHTML() : ''}
-      </div>`;
+      </div>`, PURIFY_CONFIG);
   }
 
   function unassignedItemHTML(item) {
@@ -1501,7 +1592,7 @@
         <span class="item-price">${formatCurrency(item.price)}</span>
         <div class="quick-assign">
           <span>Move to</span>
-          ${BASKETS.map((basket) => `<button class="assign-dot" data-action="assign-item" data-item-id="${escapeHtml(item.id)}" data-basket="${basket.id}" style="--member-color:${basket.color};--member-soft:${basket.soft}" title="Move to ${escapeHtml(basket.label)}" aria-label="Move ${escapeHtml(item.name)} to ${escapeHtml(basket.label)}">${escapeHtml(basket.initial)}</button>`).join('')}
+          ${BASKETS.map((basket) => `<button class="assign-dot" data-action="assign-item" data-item-id="${escapeHtml(item.id)}" data-basket="${escapeHtml(basket.id)}" style="--member-color:${safeCssColor(basket.color)};--member-soft:${safeCssColor(basket.soft, '#e4f3ed')}" title="Move to ${escapeHtml(basket.label)}" aria-label="Move ${escapeHtml(item.name)} to ${escapeHtml(basket.label)}">${escapeHtml(basket.initial)}</button>`).join('')}
         </div>
       </article>`;
   }
@@ -1519,7 +1610,7 @@
         <div class="basket-item-controls">
           <span class="item-price">${formatCurrency(item.price)}</span>
           <button class="confirm-btn ${item.confirmed ? 'is-confirmed' : ''}" data-action="toggle-confirm" data-item-id="${escapeHtml(item.id)}" aria-pressed="${Boolean(item.confirmed)}" aria-label="${item.confirmed ? 'Unconfirm' : 'Confirm'} ${escapeHtml(item.name)}">${icon('check')}</button>
-          <button class="remove-btn" data-action="unassign-item" data-item-id="${escapeHtml(item.id)}" aria-label="Remove ${escapeHtml(item.name)} from ${basket.label}">${icon('x')}</button>
+          <button class="remove-btn" data-action="unassign-item" data-item-id="${escapeHtml(item.id)}" aria-label="Remove ${escapeHtml(item.name)} from ${escapeHtml(basket.label)}">${icon('x')}</button>
         </div>
       </article>`;
   }
@@ -1527,27 +1618,27 @@
   function renderBaskets(receipt) {
     const container = $('#basket-grid');
     if (!receipt) {
-      container.innerHTML = BASKETS.map((basket) => `
-        <article class="basket-card ${basket.id}" data-drop-basket="${basket.id}" style="--member-color:${basket.color};--member-soft:${basket.soft}">
+      container.innerHTML = DOMPurify.sanitize(BASKETS.map((basket) => `
+        <article class="basket-card ${escapeHtml(basket.id)}" data-drop-basket="${escapeHtml(basket.id)}" style="--member-color:${safeCssColor(basket.color)};--member-soft:${safeCssColor(basket.soft, '#e4f3ed')}">
           <header class="basket-header">
-            <div class="basket-title-wrap"><span class="basket-avatar">${basket.initial}</span><div><h3>${basket.label}</h3><p>${basket.description}</p></div></div>
+            <div class="basket-title-wrap"><span class="basket-avatar">${escapeHtml(basket.initial)}</span><div><h3>${escapeHtml(basket.label)}</h3><p>${escapeHtml(basket.description)}</p></div></div>
             <div class="basket-amount"><strong>$0.00</strong><span>incl. tax</span></div>
           </header>
           <div class="basket-items"><div class="basket-empty">Select a receipt to start sorting.</div></div>
-        </article>`).join('');
+        </article>`).join(''), PURIFY_CONFIG);
       return;
     }
 
     const calc = calculateReceipt(receipt);
-    container.innerHTML = BASKETS.map((basket) => {
+    container.innerHTML = DOMPurify.sanitize(BASKETS.map((basket) => {
       const data = calc.baskets[basket.id];
       const allConfirmed = data.items.length > 0 && data.items.every((item) => item.confirmed);
       return `
-        <article class="basket-card ${basket.id}" data-drop-basket="${basket.id}" style="--member-color:${basket.color};--member-soft:${basket.soft}">
+        <article class="basket-card ${escapeHtml(basket.id)}" data-drop-basket="${escapeHtml(basket.id)}" style="--member-color:${safeCssColor(basket.color)};--member-soft:${safeCssColor(basket.soft, '#e4f3ed')}">
           <header class="basket-header">
             <div class="basket-title-wrap">
-              <span class="basket-avatar">${basket.initial}</span>
-              <div><h3>${basket.label}</h3><p>${basket.description}</p></div>
+              <span class="basket-avatar">${escapeHtml(basket.initial)}</span>
+              <div><h3>${escapeHtml(basket.label)}</h3><p>${escapeHtml(basket.description)}</p></div>
             </div>
             <div class="basket-amount">
               <strong>${formatCurrency(data.total)}</strong>
@@ -1557,19 +1648,19 @@
           <div class="basket-progress" aria-hidden="true">
             ${Array.from({ length: Math.max(data.items.length, 1) }, (_, index) => `<i class="${index < data.confirmed ? 'is-confirmed' : ''}"></i>`).join('')}
           </div>
-          <div class="basket-items" data-drop-basket="${basket.id}" data-basket-items="${basket.id}">
+          <div class="basket-items" data-drop-basket="${escapeHtml(basket.id)}" data-basket-items="${escapeHtml(basket.id)}">
             ${data.items.length
               ? data.items.map((item) => basketItemHTML(item, basket)).join('')
-              : `<div class="basket-empty">Drop ${basket.id === 'house' ? 'shared home items' : `${basket.label}’s items`} here<br>or use ${BASKETS.map((member) => member.initial).join(' · ')} on an item.</div>`}
+              : `<div class="basket-empty">Drop ${basket.id === 'house' ? 'shared home items' : `${escapeHtml(basket.label)}’s items`} here<br>or use ${BASKETS.map((member) => escapeHtml(member.initial)).join(' · ')} on an item.</div>`}
           </div>
           ${basket.id !== 'house' && data.items.length ? (() => {
             const payment = paymentStatusFor(receipt, basket.id);
             return `
               <div class="basket-payment-bar">
-                <button class="payment-status ${payment}" data-action="toggle-payment" data-receipt-id="${receipt.id}" data-basket="${basket.id}">
+                <button class="payment-status ${payment}" data-action="toggle-payment" data-receipt-id="${escapeHtml(receipt.id)}" data-basket="${escapeHtml(basket.id)}">
                   ${icon(payment === 'paid' ? 'check' : 'clock')} ${payment === 'paid' ? 'Paid' : 'Pending'}
                 </button>
-                ${payment === 'pending' ? `<button class="basket-reminder" data-action="open-reminder" data-basket="${basket.id}" data-receipt-id="${receipt.id}" data-mode="nudge">${icon('mail')} Nudge</button>` : ''}
+                ${payment === 'pending' ? `<button class="basket-reminder" data-action="open-reminder" data-basket="${escapeHtml(basket.id)}" data-receipt-id="${escapeHtml(receipt.id)}" data-mode="nudge">${icon('mail')} Nudge</button>` : ''}
               </div>`;
           })() : ''}
           <footer class="basket-footer">
@@ -1577,7 +1668,7 @@
             ${allConfirmed ? `<span class="basket-confirmed-label">${icon('check')} Basket checked</span>` : `<span>${formatCurrency(data.itemTotal)} items</span>`}
           </footer>
         </article>`;
-    }).join('');
+    }).join(''), PURIFY_CONFIG);
   }
 
   function ocrOverlayHTML() {
@@ -1625,9 +1716,9 @@
     $('#calendar-month-total').textContent = `${formatCurrency(monthTotal)} scheduled`;
     const legend = $('#calendar-legend');
     if (legend) {
-      legend.innerHTML = BASKETS.map((basket) => `<i style="background:${basket.color}"></i> ${escapeHtml(basket.name)}`).join(' ');
+      legend.innerHTML = DOMPurify.sanitize(BASKETS.map((basket) => `<i style="background:${safeCssColor(basket.color)}"></i> ${escapeHtml(basket.name)}`).join(' '), PURIFY_CONFIG);
     }
-    $('#calendar-grid').innerHTML = Array.from({ length: 42 }, (_, index) => {
+    $('#calendar-grid').innerHTML = DOMPurify.sanitize(Array.from({ length: 42 }, (_, index) => {
       const date = addDays(gridStart, index);
       const iso = localISO(date);
       const receipts = state.receipts.filter((receipt) => receipt.date === iso);
@@ -1646,9 +1737,12 @@
         }),
         ...charges.map((occurrence) => ({ type: 'recurring', className: 'recurring', color: '#587364', amount: Number(occurrence.charge.amount || 0) }))
       ];
-      const eventHTML = events.slice(0, 2).map((event) => `
-        <span class="calendar-event ${event.className}" style="color:${event.color};background:${event.color}18;box-shadow:inset 0 0 0 1px ${event.color}2e"><i class="event-dot"></i>${formatCurrency(event.amount)}</span>
-      `).join('');
+      const eventHTML = events.slice(0, 2).map((event) => {
+        const eventColor = safeCssColor(event.color);
+        return `
+        <span class="calendar-event ${event.className}" style="color:${eventColor};background:${eventColor}18;box-shadow:inset 0 0 0 1px ${eventColor}2e"><i class="event-dot"></i>${formatCurrency(event.amount)}</span>
+      `;
+      }).join('');
       const eventCount = receipts.length + charges.length;
       const detailParts = [];
       if (receipts.length) detailParts.push(`${receipts.length} receipt${receipts.length === 1 ? '' : 's'}`);
@@ -1658,7 +1752,7 @@
           <span class="day-number">${date.getDate()}</span>
           <span class="calendar-events">${eventHTML}${events.length > 2 ? `<span class="calendar-more">+${events.length - 2} more</span>` : ''}</span>
         </button>`;
-    }).join('');
+    }).join(''), PURIFY_CONFIG);
 
     const selectedReceipts = state.receipts.filter((receipt) => receipt.date === selected);
     const selectedCharges = getRecurringOccurrences(selected, selected);
@@ -1680,14 +1774,14 @@
       selectedCharges.length ? `${selectedCharges.length} recurring charge${selectedCharges.length === 1 ? '' : 's'}` : ''
     ].filter(Boolean).join(' · ');
 
-    $('#day-panel').innerHTML = `
+    $('#day-panel').innerHTML = DOMPurify.sanitize(`
       <div class="day-panel-head">
         <span class="section-kicker">Selected day</span>
         <h2>${new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric' }).format(dayDate)}</h2>
         <p>${daySummary || 'No bills scheduled for this day'}</p>
         <div class="day-spend">
           <div><span>Total scheduled</span><strong>${formatCurrency(dayTotal)}</strong></div>
-          ${BASKETS.map((basket) => `<div><span>${basket.label}</span><strong>${formatCurrency(selectedTotals[basket.id])}</strong></div>`).join('')}
+          ${BASKETS.map((basket) => `<div><span>${escapeHtml(basket.label)}</span><strong>${formatCurrency(selectedTotals[basket.id])}</strong></div>`).join('')}
         </div>
       </div>
       ${(selectedReceipts.length || selectedCharges.length) ? `<div class="day-receipts">
@@ -1697,7 +1791,7 @@
           const personalBaskets = BASKETS.filter((basket) => basket.id !== 'house' && calc.baskets[basket.id].items.length);
           return `
             <article class="day-receipt-entry">
-              <button class="day-receipt" data-action="open-receipt" data-receipt-id="${receipt.id}">
+              <button class="day-receipt" data-action="open-receipt" data-receipt-id="${escapeHtml(receipt.id)}">
                 <img src="${escapeHtml(receiptImage(receipt))}" alt="">
                 <span class="day-receipt-copy">
                   <strong>${escapeHtml(receipt.merchant || 'Receipt')}</strong>
@@ -1710,10 +1804,10 @@
                 ${personalBaskets.map((basket) => {
                   const payment = paymentStatusFor(receipt, basket.id);
                   return `<div class="day-payment-row">
-                    <span class="person-dot" style="--member-color:${basket.color};--member-soft:${basket.soft}">${escapeHtml(basket.initial)}</span>
-                    <span class="day-payment-person"><strong>${basket.label}</strong><small>${formatCurrency(calc.baskets[basket.id].total)}</small></span>
-                    <button class="payment-status ${payment}" data-action="toggle-payment" data-receipt-id="${receipt.id}" data-basket="${basket.id}">${icon(payment === 'paid' ? 'check' : 'clock')} ${payment === 'paid' ? 'Paid' : 'Pending'}</button>
-                    ${payment === 'pending' ? `<button class="nudge-button" data-action="open-reminder" data-basket="${basket.id}" data-receipt-id="${receipt.id}" data-mode="nudge" aria-label="Send a playful nudge to ${basket.label}" title="Send a playful nudge">${icon('mail')}</button>` : ''}
+                    <span class="person-dot" style="--member-color:${safeCssColor(basket.color)};--member-soft:${safeCssColor(basket.soft, '#e4f3ed')}">${escapeHtml(basket.initial)}</span>
+                    <span class="day-payment-person"><strong>${escapeHtml(basket.label)}</strong><small>${formatCurrency(calc.baskets[basket.id].total)}</small></span>
+                    <button class="payment-status ${payment}" data-action="toggle-payment" data-receipt-id="${escapeHtml(receipt.id)}" data-basket="${escapeHtml(basket.id)}">${icon(payment === 'paid' ? 'check' : 'clock')} ${payment === 'paid' ? 'Paid' : 'Pending'}</button>
+                    ${payment === 'pending' ? `<button class="nudge-button" data-action="open-reminder" data-basket="${escapeHtml(basket.id)}" data-receipt-id="${escapeHtml(receipt.id)}" data-mode="nudge" aria-label="Send a playful nudge to ${escapeHtml(basket.label)}" title="Send a playful nudge">${icon('mail')}</button>` : ''}
                   </div>`;
                 }).join('')}
               </div>` : ''}
@@ -1734,16 +1828,16 @@
               </button>
               ${personal ? `<div class="day-payment-list">
                 <div class="day-payment-row">
-                  <span class="person-dot" style="--member-color:${personal.color};--member-soft:${personal.soft}">${escapeHtml(personal.initial)}</span>
+                  <span class="person-dot" style="--member-color:${safeCssColor(personal.color)};--member-soft:${safeCssColor(personal.soft, '#e4f3ed')}">${escapeHtml(personal.initial)}</span>
                   <span class="day-payment-person"><strong>${escapeHtml(personal.name)}</strong><small>${formatCurrency(occurrence.charge.amount)}</small></span>
-                  <button class="payment-status ${paid ? 'paid' : 'pending'}" data-action="toggle-recurring-payment" data-recurring-id="${escapeHtml(occurrence.charge.id)}" data-date="${occurrence.date}">${icon(paid ? 'check' : 'clock')} ${paid ? 'Paid' : 'Pending'}</button>
-                  ${paid ? '' : `<button class="nudge-button" data-action="open-recurring-nudge" data-recurring-id="${escapeHtml(occurrence.charge.id)}" data-date="${occurrence.date}" aria-label="Send a playful nudge to ${escapeHtml(personal.name)}" title="Send a playful nudge">${icon('mail')}</button>`}
+                  <button class="payment-status ${paid ? 'paid' : 'pending'}" data-action="toggle-recurring-payment" data-recurring-id="${escapeHtml(occurrence.charge.id)}" data-date="${escapeHtml(occurrence.date)}">${icon(paid ? 'check' : 'clock')} ${paid ? 'Paid' : 'Pending'}</button>
+                  ${paid ? '' : `<button class="nudge-button" data-action="open-recurring-nudge" data-recurring-id="${escapeHtml(occurrence.charge.id)}" data-date="${escapeHtml(occurrence.date)}" aria-label="Send a playful nudge to ${escapeHtml(personal.name)}" title="Send a playful nudge">${icon('mail')}</button>`}
                 </div>
               </div>` : ''}
             </article>`;
         }).join('')}
       </div>` : `<div class="day-empty">A quiet day. Upload a bill or add a recurring charge.</div>`}
-    `;
+    `, PURIFY_CONFIG);
     renderExpenseChart('#expense-chart', '#expense-chart-legend');
   }
 
@@ -1778,7 +1872,7 @@
     });
 
     if (legend) {
-      legend.innerHTML = series.map((entry) => `<span><i style="background:${entry.member.color}"></i>${escapeHtml(entry.member.name)}</span>`).join('');
+      legend.innerHTML = DOMPurify.sanitize(series.map((entry) => `<span><i style="background:${safeCssColor(entry.member.color)}"></i>${escapeHtml(entry.member.name)}</span>`).join(''), PURIFY_CONFIG);
     }
 
     const width = 780;
@@ -1797,17 +1891,17 @@
     const labels = months.map((month, index) => `<text x="${padding.left + stepX * index}" y="${height - 13}" text-anchor="middle" fill="#829087" font-size="11">${month.label}</text>`).join('');
     const lines = series.map((entry) => {
       const points = entry.values.map((value, index) => `${padding.left + stepX * index},${yFor(value)}`).join(' ');
-      const dots = entry.values.map((value, index) => `<circle cx="${padding.left + stepX * index}" cy="${yFor(value)}" r="3" fill="${entry.member.color}" stroke="#fff" stroke-width="2"><title>${escapeHtml(entry.member.name)} · ${formatCurrency(value)}</title></circle>`).join('');
-      return `<polyline points="${points}" fill="none" stroke="${entry.member.color}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>${dots}`;
+      const dots = entry.values.map((value, index) => `<circle cx="${padding.left + stepX * index}" cy="${yFor(value)}" r="3" fill="${safeCssColor(entry.member.color)}" stroke="#fff" stroke-width="2"><title>${escapeHtml(entry.member.name)} · ${formatCurrency(value)}</title></circle>`).join('');
+      return `<polyline points="${points}" fill="none" stroke="${safeCssColor(entry.member.color)}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>${dots}`;
     }).join('');
     const hasSpend = series.some((entry) => entry.values.some((value) => value > 0));
-    container.innerHTML = `
+    container.innerHTML = DOMPurify.sanitize(`
       <div class="chart-wrap">
         <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Spending by household member over the last six months">
           ${grid}${labels}${lines}
         </svg>
         ${hasSpend ? '' : '<div class="chart-empty">Add receipts or recurring bills to start this graph.</div>'}
-      </div>`;
+      </div>`, PURIFY_CONFIG);
   }
 
   function normalizeProductKey(name) {
@@ -1880,7 +1974,7 @@
 
     if (countLabel) countLabel.textContent = `${recurringItems.length} tracked`;
     if (!recurringItems.length) {
-      container.innerHTML = `<div class="price-watch-empty">${icon('repeat')}<strong>No repeated products yet</strong><p>When the same item appears on two or more receipts, its price history will show up here.</p></div>`;
+      container.innerHTML = DOMPurify.sanitize(`<div class="price-watch-empty">${icon('repeat')}<strong>No repeated products yet</strong><p>When the same item appears on two or more receipts, its price history will show up here.</p></div>`, PURIFY_CONFIG);
       return;
     }
 
@@ -1897,7 +1991,7 @@
         }).join('')}
       </div>
     </div>` : '';
-    container.innerHTML = `
+    container.innerHTML = DOMPurify.sanitize(`
       ${driftNotices}
       <div class="price-watch-table">
         <div class="price-watch-head"><span>Item</span><span>Times</span><span>First</span><span>Latest</span><span>Price change</span><span>Trend</span></div>
@@ -1921,7 +2015,7 @@
             <svg class="sparkline ${direction}" viewBox="0 0 100 34" aria-label="${escapeHtml(item.name)} price trend"><polyline points="${points}"/></svg>
           </div>`;
         }).join('')}
-      </div>`;
+      </div>`, PURIFY_CONFIG);
   }
 
   function renderReceiptLibrary(search = '', filter = 'all') {
@@ -1937,15 +2031,15 @@
 
     const container = $('#receipt-library');
     if (!receipts.length) {
-      container.innerHTML = `<div class="receipt-empty"><div>${icon('receipt')}<strong>No receipts found</strong><p>Try a different search or upload a new bill.</p></div></div>`;
+      container.innerHTML = DOMPurify.sanitize(`<div class="receipt-empty"><div>${icon('receipt')}<strong>No receipts found</strong><p>Try a different search or upload a new bill.</p></div></div>`, PURIFY_CONFIG);
       return;
     }
 
-    container.innerHTML = receipts.map((receipt) => {
+    container.innerHTML = DOMPurify.sanitize(receipts.map((receipt) => {
       const calc = calculateReceipt(receipt);
       const basketIds = BASKETS.filter((basket) => calc.baskets[basket.id].items.length);
       return `
-        <article class="receipt-card" data-action="open-receipt" data-receipt-id="${receipt.id}" tabindex="0" role="button" aria-label="Open receipt from ${escapeHtml(receipt.merchant || 'store')}">
+        <article class="receipt-card" data-action="open-receipt" data-receipt-id="${escapeHtml(receipt.id)}" tabindex="0" role="button" aria-label="Open receipt from ${escapeHtml(receipt.merchant || 'store')}">
           <span class="status-pill ${receiptStatus(receipt)}">${statusLabel(receipt)}</span>
           <div class="receipt-card-top">
             <img class="receipt-card-img" src="${escapeHtml(receiptImage(receipt))}" alt="">
@@ -1956,10 +2050,10 @@
             </div>
           </div>
           <div class="receipt-card-summary">
-            ${basketIds.length ? basketIds.map((basket) => `<span class="mini-basket ${basket.id}" style="color:${basket.color};background:${basket.soft}"><i></i>${escapeHtml(basket.name)} ${formatCurrency(calc.baskets[basket.id].total)}</span>`).join('') : `<span class="mini-basket">No basket assignments yet</span>`}
+            ${basketIds.length ? basketIds.map((basket) => `<span class="mini-basket ${escapeHtml(basket.id)}" style="color:${safeCssColor(basket.color)};background:${safeCssColor(basket.soft, '#e4f3ed')}"><i></i>${escapeHtml(basket.name)} ${formatCurrency(calc.baskets[basket.id].total)}</span>`).join('') : `<span class="mini-basket">No basket assignments yet</span>`}
           </div>
         </article>`;
-    }).join('');
+    }).join(''), PURIFY_CONFIG);
   }
 
   function openUploadModal() {
@@ -2086,15 +2180,15 @@
   function renderPeopleEditor() {
     const container = $('#people-editor');
     if (!container || !peopleDraft) return;
-    container.innerHTML = peopleDraft.map((member, index) => `
+    container.innerHTML = DOMPurify.sanitize(peopleDraft.map((member, index) => `
       <div class="person-edit-row" data-person-index="${index}">
-        <span class="basket-avatar" style="--member-color:${member.color};--member-soft:${member.soft}">${escapeHtml((member.name || '?').charAt(0).toUpperCase())}</span>
+        <span class="basket-avatar" style="--member-color:${safeCssColor(member.color)};--member-soft:${safeCssColor(member.soft, '#e4f3ed')}">${escapeHtml((member.name || '?').charAt(0).toUpperCase())}</span>
         <div class="person-edit-fields">
           <label>Name<input data-person-field="name" data-person-index="${index}" type="text" maxlength="32" value="${escapeHtml(member.name || '')}" placeholder="Name"></label>
           <label>Email <span class="optional-label">Optional</span><input data-person-field="email" data-person-index="${index}" type="email" maxlength="120" value="${escapeHtml(member.email || '')}" placeholder="name@example.com"></label>
         </div>
         ${member.id === 'house' ? '<span class="person-role">Shared basket</span>' : `<button class="icon-button person-remove" type="button" data-action="remove-person" data-person-index="${index}" aria-label="Remove ${escapeHtml(member.name || 'person')}">${icon('trash')}</button>`}
-      </div>`).join('');
+      </div>`).join(''), PURIFY_CONFIG);
   }
 
   function openPeopleEditor() {
@@ -2242,9 +2336,9 @@
     reminderMode = 'monthly';
     const reminderPersonSelect = $('#reminder-person-input');
     if (reminderPersonSelect) {
-      reminderPersonSelect.innerHTML = BASKETS.filter((member) => member.id !== 'house')
+      reminderPersonSelect.innerHTML = DOMPurify.sanitize(BASKETS.filter((member) => member.id !== 'house')
         .map((member) => `<option value="${escapeHtml(member.id)}">${escapeHtml(member.name)}</option>`)
-        .join('');
+        .join(''), PURIFY_CONFIG);
       reminderPersonSelect.value = schedule.personId;
     }
     const modalTitle = $('#reminder-modal-title');
@@ -2267,9 +2361,9 @@
     reminderMode = mode;
     const reminderPersonSelect = $('#reminder-person-input');
     if (reminderPersonSelect) {
-      reminderPersonSelect.innerHTML = BASKETS.filter((member) => member.id !== 'house')
+      reminderPersonSelect.innerHTML = DOMPurify.sanitize(BASKETS.filter((member) => member.id !== 'house')
         .map((member) => `<option value="${escapeHtml(member.id)}">${escapeHtml(member.name)}</option>`)
-        .join('');
+        .join(''), PURIFY_CONFIG);
       reminderPersonSelect.value = basketId;
     }
     const modalTitle = $('#reminder-modal-title');
@@ -2291,9 +2385,9 @@
     reminderMode = 'recurring-nudge';
     const reminderPersonSelect = $('#reminder-person-input');
     if (reminderPersonSelect) {
-      reminderPersonSelect.innerHTML = BASKETS.filter((member) => member.id !== 'house')
+      reminderPersonSelect.innerHTML = DOMPurify.sanitize(BASKETS.filter((member) => member.id !== 'house')
         .map((member) => `<option value="${escapeHtml(member.id)}">${escapeHtml(member.name)}</option>`)
-        .join('');
+        .join(''), PURIFY_CONFIG);
       reminderPersonSelect.value = charge.basketId;
     }
     const modalTitle = $('#reminder-modal-title');
@@ -2469,7 +2563,7 @@
           source: 'manual'
         };
     const itemBasketSelect = $('#item-basket-input');
-    itemBasketSelect.innerHTML = `<option value="">Unassigned</option>${BASKETS.map((member) => `<option value="${escapeHtml(member.id)}">${escapeHtml(member.name)}</option>`).join('')}`;
+    itemBasketSelect.innerHTML = DOMPurify.sanitize(`<option value="">Unassigned</option>${BASKETS.map((member) => `<option value="${escapeHtml(member.id)}">${escapeHtml(member.name)}</option>`).join('')}`, PURIFY_CONFIG);
     $('#item-name-input').value = itemDraft.name || '';
     $('#item-qty-input').value = itemDraft.qty || 1;
     $('#item-price-input').value = Number(itemDraft.price || 0).toFixed(2);
@@ -2599,7 +2693,7 @@
 
     $('#recurring-modal-title').textContent = existing ? 'Edit recurring bill' : 'Add a repeating bill';
     const recurringBasketSelect = $('#recurring-basket-input');
-    recurringBasketSelect.innerHTML = BASKETS.map((member) => `<option value="${escapeHtml(member.id)}">${escapeHtml(member.name)}</option>`).join('');
+    recurringBasketSelect.innerHTML = DOMPurify.sanitize(BASKETS.map((member) => `<option value="${escapeHtml(member.id)}">${escapeHtml(member.name)}</option>`).join(''), PURIFY_CONFIG);
     $('#recurring-name-input').value = recurringDraft.name || '';
     $('#recurring-amount-input').value = recurringDraft.amount === '' ? '' : Number(recurringDraft.amount || 0).toFixed(2);
     $('#recurring-frequency-input').value = recurringDraft.frequency || 'monthly';
