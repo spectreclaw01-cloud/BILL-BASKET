@@ -41,12 +41,13 @@ export default function RootLayout({
         <meta name="referrer" content="no-referrer" />
         <link rel="preload" href="/assets/fonts/dm-sans-latin.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
         <link rel="preload" href="/assets/fonts/fraunces-latin.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
+        <script src="/assets/vendor/dompurify-3.5.0.min.js" defer />
         <script src="/assets/vendor/tesseract.min.js" defer />
         <script src="/assets/vendor/pdf.min.js" defer />
         <script src="/assets/vendor/heic-to.js" defer />
         <script src="/assets/vendor/email.min.js" defer />
         <script src="/assets/vendor/paddleocr.js" defer />
-        <script src="/app.js" defer />
+        <script src="/app.js?v=security-1" defer />
       </head>
       <body>{children}</body>
     </html>
