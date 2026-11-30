@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Private security report
+    url: https://github.com/spectreclaw01-cloud/BILL-BASKET/security/advisories/new
+    about: Report vulnerabilities privately. Never disclose an unfixed vulnerability in a public issue.
+  - name: Questions and general suggestions
+    url: https://github.com/spectreclaw01-cloud/BILL-BASKET/discussions
+    about: Use Discussions for open-ended ideas and questions.
