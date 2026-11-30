@@ -1,6 +1,10 @@
 # BILL BASKET
 
+> Public source for viewing and suggestions. The live household app remains private, invite-only, and requires ChatGPT sign-in.
+
 BILL BASKET is a private household app for splitting receipts, tracking recurring bills, and sharing payment status across signed-in devices.
+
+- System-aware light and dark appearance with an iOS-style theme control
 
 ## Privacy model
 
@@ -37,3 +41,15 @@ Publishing is handled through the Sites workflow. The hosting manifest declares 
 ## Security
 
 See [SECURITY.md](SECURITY.md). Do not commit `.env` files, `.dev.vars`, credentials, tokens, household exports, or receipt photos.
+
+## Contributing
+
+- Use [Issues](https://github.com/spectreclaw01-cloud/BILL-BASKET/issues) for reproducible bugs.
+- Use [Discussions](https://github.com/spectreclaw01-cloud/BILL-BASKET/discussions) for suggestions and questions.
+- Open pull requests from forks; only the repository owner can merge into `main`.
+- Never post receipts, personal data, credentials, or private URLs.
+- Report vulnerabilities privately through [SECURITY.md](SECURITY.md).
+
+## License
+
+The source is public for viewing and suggestions, not an unrestricted redistribution license. See [LICENSE](LICENSE).

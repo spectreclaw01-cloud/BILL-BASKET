@@ -1,16 +1,23 @@
 # Security
 
-## Access
+## Reporting a vulnerability
 
-BILL BASKET is intended to remain an invite-only private Site. Access is granted through the hosting account's viewer list, not through a shared app password.
+Do not disclose an unfixed vulnerability in a public issue, discussion, pull request, comment, or screenshot.
 
-## Data boundaries
+Use GitHub's private vulnerability reporting:
 
-- D1 stores one shared household workspace for authorized Site viewers.
-- R2 stores receipt images behind authenticated same-origin API routes.
-- Browser storage keeps an offline cache and device-local email sender settings.
-- No shared state is written to the repository or build artifacts.
+https://github.com/spectreclaw01-cloud/BILL-BASKET/security/advisories/new
 
-## Reporting
+Include the affected route or component, impact, reproduction steps with synthetic data, and suggested remediation if available.
 
-Do not open a public issue containing receipt data, personal information, credentials, or screenshots. Rotate any credential that may have been exposed and remove it from the private environment.
+## Access boundary
+
+The GitHub repository is public for transparency and suggestions. The hosted household Site remains invite-only and requires ChatGPT sign-in. Public repository access does not grant access to the Site, Cloudflare D1, Cloudflare R2, household records, email settings, or receipt images.
+
+## Repository rules
+
+- Never commit credentials or environment files.
+- Never commit real receipts, household names, email addresses, or financial exports.
+- Keep dependencies patched and review Dependabot and CodeQL alerts.
+- Pull requests must pass CI and security checks before merge.
+- Only the repository owner may merge changes to `main`.
