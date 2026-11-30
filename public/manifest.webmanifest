@@ -1,0 +1,28 @@
+{
+  "id": "./",
+  "name": "BILL BASKET",
+  "short_name": "BILL BASKET",
+  "description": "Receipt splitting, shared bills, recurring payments, and household spending insights.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f4f6f0",
+  "theme_color": "#123c31",
+  "lang": "en-US",
+  "categories": ["finance", "productivity"],
+  "icons": [
+    {
+      "src": "assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
