@@ -8,7 +8,7 @@ BILL BASKET is a private household app for splitting receipts, tracking recurrin
 
 ## Privacy model
 
-- The GitHub repository is private.
+- The GitHub repository is public for inspection and suggestions. The live application remains private and invite-only.
 - The hosted app is invite-only and uses ChatGPT sign-in.
 - Household records are stored in Cloudflare D1.
 - Receipt photos are stored in private Cloudflare R2.
