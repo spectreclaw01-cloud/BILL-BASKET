@@ -10,6 +10,12 @@
   const MEDIA_ENDPOINT = '/api/media';
   const LEGACY_BASKET_IDS = Object.fromEntries([['YWx5c2U=', 'person-a'], ['c2ViYXM=', 'person-b']]);
   const syncRuntime = { revision: 0, ready: false, saving: false, dirty: false, saveTimer: null, pollTimer: null, user: null };
+  const THEME_KEY = 'billBasketTheme.v1';
+  const THEME_MODES = ['auto', 'light', 'dark'];
+  const THEME_LABELS = { auto: 'Auto', light: 'Light', dark: 'Dark' };
+  const THEME_ICONS = { auto: '#i-auto-theme', light: '#i-sun', dark: '#i-moon' };
+  const themeMedia = window.matchMedia('(prefers-color-scheme: dark)');
+  let themeMode = 'auto';
   const DEFAULT_MEMBERS = [
     { id: 'house', name: 'House', email: '', initial: 'H', color: '#2e8067', soft: '#e4f3ed', role: 'house' },
     { id: 'person-a', name: 'Person 1', email: '', initial: 'A', color: '#7468b8', soft: '#eeeafd', role: 'member' },
@@ -468,6 +474,57 @@
     }));
     BASKETS = state.members.map((member, index) => ({ ...member, label: member.name, description: index === 0 || member.role === 'house' ? 'Shared home items' : `${member.name}’s items` }));
     persistState({ remote: false });
+  }
+
+  function resolvedTheme(mode) {
+    return mode === 'auto' ? (themeMedia.matches ? 'dark' : 'light') : mode;
+  }
+
+  function updateThemeUi() {
+    const resolved = resolvedTheme(themeMode);
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.dataset.themeMode = themeMode;
+    document.documentElement.style.colorScheme = resolved;
+    document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
+      meta.setAttribute('content', resolved === 'dark' ? '#0b1511' : '#123c31');
+    });
+    const button = $('#theme-toggle');
+    if (button) {
+      const next = THEME_MODES[(THEME_MODES.indexOf(themeMode) + 1) % THEME_MODES.length];
+      button.querySelector('use')?.setAttribute('href', THEME_ICONS[themeMode]);
+      const label = button.querySelector('.theme-toggle-label');
+      if (label) label.textContent = THEME_LABELS[themeMode];
+      button.title = `Theme: ${THEME_LABELS[themeMode]}`;
+      button.setAttribute('aria-label', `Theme: ${THEME_LABELS[themeMode]}. Switch to ${THEME_LABELS[next]} mode.`);
+    }
+  }
+
+  function applyTheme(mode, options = {}) {
+    themeMode = THEME_MODES.includes(mode) ? mode : 'auto';
+    updateThemeUi();
+    if (options.persist !== false) {
+      try { localStorage.setItem(THEME_KEY, themeMode); } catch {}
+    }
+    if (options.announce) toast(`Theme set to ${THEME_LABELS[themeMode]}.`, 'success');
+  }
+
+  function cycleTheme() {
+    const next = THEME_MODES[(THEME_MODES.indexOf(themeMode) + 1) % THEME_MODES.length];
+    applyTheme(next, { announce: true });
+  }
+
+  function initTheme() {
+    let saved = 'auto';
+    try {
+      const stored = localStorage.getItem(THEME_KEY);
+      if (THEME_MODES.includes(stored)) saved = stored;
+    } catch {}
+    applyTheme(saved, { persist: false });
+    const handleSystemTheme = () => {
+      if (themeMode === 'auto') updateThemeUi();
+    };
+    if (typeof themeMedia.addEventListener === 'function') themeMedia.addEventListener('change', handleSystemTheme);
+    else themeMedia.addListener?.(handleSystemTheme);
   }
 
   function setSyncStatus(label, status = 'synced', title = '') {
@@ -3244,6 +3301,9 @@
 
   function handleAction(action, target) {
     switch (action) {
+      case 'cycle-theme':
+        cycleTheme();
+        break;
       case 'open-upload':
         openUploadModal();
         break;
@@ -3522,6 +3582,7 @@
   }
 
   async function init() {
+    initTheme();
     state = loadState();
     BASKETS = state.members.map((member, index) => ({ ...member, label: member.name, description: index === 0 || member.role === 'house' ? 'Shared home items' : `${member.name}’s items` }));
     bindEvents();

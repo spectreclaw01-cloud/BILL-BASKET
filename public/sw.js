@@ -1,9 +1,10 @@
-const CACHE_NAME = 'bill-basket-shell-v4';
+const CACHE_NAME = 'bill-basket-shell-v7';
 const APP_SHELL = [
   './',
   './index.html',
   './styles.css',
   './app.js',
+  './theme-init.js',
   './assets/fonts/dm-sans-latin.woff2',
   './assets/fonts/fraunces-latin.woff2',
   './manifest.webmanifest',
