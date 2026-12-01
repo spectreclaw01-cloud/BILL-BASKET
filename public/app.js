@@ -15,6 +15,9 @@
   const MEDIA_STORE = 'receiptImages';
   const RECEIPT_PLACEHOLDER_IMAGE = 'assets/receipt-placeholder.svg';
   const PDF_WORKER = 'assets/vendor/pdf.worker.min.js';
+  const TESSERACT_WORKER = 'assets/vendor/tesseract/worker.min.js';
+  const TESSERACT_CORE = 'assets/vendor/tesseract-core';
+  const TESSERACT_LANG = 'assets/vendor/tessdata';
   const SYNC_ENDPOINT = '/api/sync';
   const MEDIA_ENDPOINT = '/api/media';
   const LEGACY_BASKET_IDS = Object.fromEntries([['YWx5c2U=', 'person-a'], ['c2ViYXM=', 'person-b']]);
@@ -2829,7 +2832,7 @@
     return canvas.toDataURL('image/jpeg', quality);
   }
 
-  async function autoCropReceipt(dataUrl) {
+  async function autoCropReceipt(dataUrl, enhance = true) {
     try {
       const image = await loadImageElement(dataUrl);
       const scale = Math.min(480 / image.naturalWidth, 900 / image.naturalHeight, 1);
@@ -2919,16 +2922,18 @@
       outputContext.fillStyle = '#ffffff';
       outputContext.fillRect(0, 0, outputCanvas.width, outputCanvas.height);
       outputContext.drawImage(image, crop.x, crop.y, crop.width, crop.height, 0, 0, outputCanvas.width, outputCanvas.height);
-      const enhanced = outputContext.getImageData(0, 0, outputCanvas.width, outputCanvas.height);
-      const enhancedPixels = enhanced.data;
-      for (let index = 0; index < enhancedPixels.length; index += 4) {
-        const gray = 0.299 * enhancedPixels[index] + 0.587 * enhancedPixels[index + 1] + 0.114 * enhancedPixels[index + 2];
-        const value = Math.max(0, Math.min(255, Math.round((gray - 180) * 1.8 + 180)));
-        enhancedPixels[index] = value;
-        enhancedPixels[index + 1] = value;
-        enhancedPixels[index + 2] = value;
+      if (enhance) {
+        const enhanced = outputContext.getImageData(0, 0, outputCanvas.width, outputCanvas.height);
+        const enhancedPixels = enhanced.data;
+        for (let index = 0; index < enhancedPixels.length; index += 4) {
+          const gray = 0.299 * enhancedPixels[index] + 0.587 * enhancedPixels[index + 1] + 0.114 * enhancedPixels[index + 2];
+          const value = Math.max(0, Math.min(255, Math.round((gray - 180) * 1.8 + 180)));
+          enhancedPixels[index] = value;
+          enhancedPixels[index + 1] = value;
+          enhancedPixels[index + 2] = value;
+        }
+        outputContext.putImageData(enhanced, 0, 0);
       }
-      outputContext.putImageData(enhanced, 0, 0);
       return outputCanvas.toDataURL('image/jpeg', 0.92);
     } catch (error) {
       console.warn('Automatic receipt crop failed', error);
@@ -3023,13 +3028,97 @@
       .trim();
   }
 
-  function parsePriceToken(value) {
-    let token = String(value || '').replace(/USD/gi, '').replace(/\$/g, '').replace(/\s+/g, '');
-    token = token.replace(/(\d)[fF]{1,2}(\d{2})/g, '$1.$2');
-    const match = token.match(/(\d{1,4})[.,](\d{2})/);
-    if (!match) return null;
-    const amount = Number(`${match[1]}.${match[2]}`);
-    return Number.isFinite(amount) && amount > 0 && amount < 5000 ? roundMoney(amount) : null;
+  function priceMatches(value) {
+    const source = String(value || '')
+      .replace(/(\d)[fF]{1,2}(\d{2})/g, '$1.$2')
+      .replace(/(\d)[.,]\s+(\d{2})(?!\d)/g, '$1.$2');
+    const matches = [];
+    const pattern = /(?:USD|EUR|GBP)?\s*[$€£]?\s*(\d{1,5})[.,](\d{2})(?!\d)/gi;
+    let match;
+    while ((match = pattern.exec(source)) !== null) {
+      const amount = Number(`${match[1]}.${match[2]}`);
+      if (Number.isFinite(amount) && amount > 0 && amount < 100000) {
+        matches.push({ amount: roundMoney(amount), index: match.index, length: match[0].length });
+      }
+    }
+    return matches;
+  }
+
+  function validReceiptDate(year, month, day) {
+    if (year < 1990 || year > new Date().getFullYear() + 1 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+    const candidate = new Date(Date.UTC(year, month - 1, day));
+    return candidate.getUTCFullYear() === year && candidate.getUTCMonth() === month - 1 && candidate.getUTCDate() === day;
+  }
+
+  function parseReceiptDate(fullText) {
+    const candidates = [];
+    const yearFirst = /\b(20\d{2})[\/.-](\d{1,2})[\/.-](\d{1,2})\b/g;
+    let match;
+    while ((match = yearFirst.exec(fullText)) !== null) {
+      const year = Number(match[1]);
+      const month = Number(match[2]);
+      const day = Number(match[3]);
+      if (validReceiptDate(year, month, day)) candidates.push({ year, month, day, score: 3 });
+    }
+
+    const dayOrMonthFirst = /\b(\d{1,2})([\/.-])(\d{1,2})\2(\d{2,4})\b/g;
+    const dayFirstLocale = /\b(summe|gesamt|mwst|betrag|totaal|bedrag|datum|kassa|montant|totale|suma|importe|hofer|tesco)\b/i.test(fullText);
+    while ((match = dayOrMonthFirst.exec(fullText)) !== null) {
+      const first = Number(match[1]);
+      const separator = match[2];
+      const second = Number(match[3]);
+      let year = Number(match[4]);
+      if (year < 100) year += 2000;
+      const preferDayFirst = first > 12 || (second <= 12 && (separator === '.' || dayFirstLocale));
+      const month = preferDayFirst ? second : first;
+      const day = preferDayFirst ? first : second;
+      if (validReceiptDate(year, month, day)) candidates.push({ year, month, day, score: first > 12 || second > 12 ? 2 : 1 });
+    }
+
+    const best = candidates.sort((left, right) => right.score - left.score)[0];
+    return best ? `${best.year}-${String(best.month).padStart(2, '0')}-${String(best.day).padStart(2, '0')}` : '';
+  }
+
+  function inferReceiptChargeName(fullText) {
+    const patterns = [
+      { pattern: /\b(gasoline|gallons?|fuel|price\s*\/\s*gal|gas\s+station)\b/i, name: 'Fuel' },
+      { pattern: /\b(parking|permit|meter|parkhaus|garage)\b/i, name: 'Parking' },
+      { pattern: /\b(toll|turnpike)\b/i, name: 'Toll' },
+      { pattern: /\b(electric|electricity|utility|utilities|pg\s*&\s*e|kilowatt|kwh)\b/i, name: 'Electricity' },
+      { pattern: /\b(internet|broadband|fiber|wi-?fi)\b/i, name: 'Internet' },
+      { pattern: /\b(rent|lease)\b/i, name: 'Rent' },
+      { pattern: /\b(hotel|lodging|room\s+charge)\b/i, name: 'Lodging' },
+      { pattern: /\b(restaurant|cafe|coffee\s+shop|diner|table\s+\d+)\b/i, name: 'Restaurant charge' },
+      { pattern: /\b(subscription|membership)\b/i, name: 'Subscription' },
+      { pattern: /\b(insurance|premium)\b/i, name: 'Insurance' }
+    ];
+    return patterns.find((entry) => entry.pattern.test(fullText))?.name || 'Receipt charge';
+  }
+
+  function receiptOcrLanguages(text) {
+    const source = String(text || '');
+    if (/\b(hofer|summe|gesamt|mwst|betrag|zu\s+zahlen|pfand|joghurt|milch)\b/i.test(source)) return ['eng', 'deu'];
+    if (/\b(totaal|bedrag|kassa|datum|te\s+betalen|korting|btw)\b/i.test(source)) return ['eng', 'nld'];
+    if (/\b(importe|efectivo|cambio|gracias|factura|cajero)\b/i.test(source)) return ['eng', 'spa'];
+    if (/\b(montant|totale|merci|facture|caisse|rendu|tva)\b/i.test(source)) return ['eng', 'fra'];
+    return ['eng'];
+  }
+
+  function parsedReceiptQuality(parsed) {
+    const items = Array.isArray(parsed?.items) ? parsed.items : [];
+    if (!items.length) return 0;
+    const subtotal = items.reduce((sum, item) => sum + Number(item.price || 0), 0);
+    const total = Number(parsed?.total) || 0;
+    const ratio = total ? subtotal / total : 1;
+    const coverage = Math.min(1, ratio);
+    const overagePenalty = total && ratio > 1.2 ? (ratio - 1.2) * 24 : 0;
+    return items.length * 12 + coverage * 30 + (total ? 6 : 0) - overagePenalty;
+  }
+
+  function parsedReceiptCoverage(parsed) {
+    const subtotal = (Array.isArray(parsed?.items) ? parsed.items : [])
+      .reduce((sum, item) => sum + Number(item.price || 0), 0);
+    return parsed?.total ? subtotal / Number(parsed.total) : (parsed?.items?.length ? 1 : 0);
   }
 
   function parseReceiptText(text, data = {}) {
@@ -3047,18 +3136,21 @@
       { pattern: /\bWHOLE\s*FOODS\b/i, name: 'Whole Foods Market' },
       { pattern: /\bTARGET\b/i, name: 'Target' },
       { pattern: /\bCOSTCO\b/i, name: 'Costco' },
-      { pattern: /\bSAFEWAY\b/i, name: 'Safeway' }
+      { pattern: /\bSAFEWAY\b/i, name: 'Safeway' },
+      { pattern: /\bTESCO\b/i, name: 'Tesco' },
+      { pattern: /\bHOFER\b/i, name: 'Hofer' },
+      { pattern: /\bSHELL\b/i, name: 'Shell' }
     ];
     const knownMerchant = knownMerchants.find((entry) => entry.pattern.test(fullText));
     if (knownMerchant) {
       merchant = knownMerchant.name;
     } else {
-      for (const line of lines.slice(0, 10)) {
+      for (const line of lines.slice(0, 12)) {
         const cleaned = cleanOcrName(line);
         if (/[$€£]/.test(cleaned) || /\d{2,}[\/.-]\d{2,}/.test(cleaned)) continue;
         if (/^[\d\s()+-]+$/.test(cleaned)) continue;
-        if (/receipt|invoice|thank you|welcome/i.test(cleaned)) continue;
-        if (/[a-z]/i.test(cleaned) && cleaned.length >= 3 && cleaned.length <= 48) {
+        if (/receipt|invoice|thank you|welcome|tax invoice|customer copy/i.test(cleaned)) continue;
+        if (/[a-z]/i.test(cleaned) && cleaned.length >= 3 && cleaned.length <= 58) {
           merchant = cleaned;
           break;
         }
@@ -3066,144 +3158,164 @@
     }
     merchant = merchant ? normalizeTitleCase(merchant) : 'Scanned receipt';
 
-    const currentYear = new Date().getFullYear();
-    const dateMatches = [];
-    const datePattern = /\b(20\d{2})[\/.-](\d{1,2})[\/.-](\d{1,2})\b|\b(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})\b/g;
-    let dateMatch;
-    while ((dateMatch = datePattern.exec(fullText)) !== null) {
-      let year;
-      let month;
-      let day;
-      if (dateMatch[1]) {
-        year = Number(dateMatch[1]);
-        month = Number(dateMatch[2]);
-        day = Number(dateMatch[3]);
-      } else {
-        month = Number(dateMatch[4]);
-        day = Number(dateMatch[5]);
-        year = Number(dateMatch[6]);
-        if (year < 100) year += 2000;
-      }
-      if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-        dateMatches.push({ year, month, day });
-      }
-    }
-    const bestDate = dateMatches.find((entry) => entry.year >= 2020 && entry.year <= currentYear + 1) || dateMatches[0];
-    const date = bestDate
-      ? `${bestDate.year}-${String(bestDate.month).padStart(2, '0')}-${String(bestDate.day).padStart(2, '0')}`
-      : '';
-
+    const date = parseReceiptDate(fullText);
+    const totalPattern = /\b(grand\s+[tliyf]otal|[tliyf]otal|amount\s+due|balance\s+due|summe|gesamt|zu\s+zahlen|endbetrag|totaal|te\s+betalen|montant|totale|suma|importe)\b/i;
+    const excludedTotalPattern = /\b(subtotal|sub-total|[tliyf]otal\s+savings?|[tliyf]otal\s+discount|tax\s+[tliyf]otal)\b/i;
     let total = 0;
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index];
-      const amountOnLine = parsePriceToken(line);
-      if (/\btotal\b/i.test(line) && !/\bsubtotal\b/i.test(line) && amountOnLine) {
-        total = amountOnLine;
-      } else if (/\btotal\b/i.test(line) && !/\bsubtotal\b/i.test(line)) {
-        const nextAmount = parsePriceToken(lines[index + 1] || '');
-        if (nextAmount) total = nextAmount;
-      }
-      const usdMatch = line.match(/USD\s*\$?\s*(\d{1,4}[.,]\d{2})/i);
-      if (usdMatch) total = Number(usdMatch[1].replace(',', '.'));
+      if (!totalPattern.test(line) || excludedTotalPattern.test(line) || /\b(tax|vat|gst|mwst)\b/i.test(line)) continue;
+      const amounts = priceMatches(line);
+      const nextAmounts = priceMatches(lines[index + 1] || '');
+      const amount = amounts.at(-1)?.amount || nextAmounts[0]?.amount;
+      if (amount) total = amount;
     }
-    if (!total) {
-      const explicitTotal = fullText.match(/\btotal\b[^\n]*?(?:USD\s*\$?\s*)?(\d{1,4}[.,]\d{2})/i);
-      if (explicitTotal) total = Number(explicitTotal[1].replace(',', '.'));
+    if (!total && /\b(cash|change|payment|paid|visa|mastercard|debit|credit|f?['’]?ay)\b/i.test(fullText)) {
+      const amountFrequency = new Map();
+      for (const line of lines) {
+        if (/\b(tax|vat|gst|mwst)\b/i.test(line) || /\b\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4}\b/.test(line)) continue;
+        for (const entry of priceMatches(line)) {
+          const key = entry.amount.toFixed(2);
+          amountFrequency.set(key, (amountFrequency.get(key) || 0) + 1);
+        }
+      }
+      const repeatedAmount = [...amountFrequency.entries()]
+        .filter(([, count]) => count >= 2)
+        .sort((left, right) => right[1] - left[1] || Number(right[0]) - Number(left[0]))[0];
+      if (repeatedAmount) total = Number(repeatedAmount[0]);
     }
 
     const categoryHeader = /^(GROCERY|DAIRY|PRODUCE|BAKERY|MEAT|SEAFOOD|FROZEN|PANTRY|HOUSEHOLD|HEALTH|SNACKS?)\s*:?$/i;
-    const stopPattern = /^(SUBTOTAL|TOTAL|TAX|BALANCE(?:\s+DUE)?|E[.\s]*L?AN[LC]E(?:\s+DUE)?|AMOUNT\s+DUE|CREDIT|DEBIT|CHANGE|CASH|PAYMENT|APPROVED|AUTH|CARD|VISA|MASTERCARD|AMEX|DISCOVER|PIN|REF|REFERENCE)\b/i;
-    const itemSkipPattern = /\b(subtotal|total|tax|visa|mastercard|amex|discover|cash|change|balance|lanle|ealange|ealame|amount\s+due|credit|debit|savings|discount|member|items?\s+sold|approval|auth|phone|store\s*#|transaction|thank you|pin|ref#?|issuer|purchase|card|usd|seq|tid|mid|aid|tvr|tsi|arc|iad)\b/i;
+    const itemSkipPattern = /\b(subtotal|sub-total|grand\s+[tliyf]otal|[tliyf]otal|summe|gesamt|zu\s+zahlen|endbetrag|totaal|te\s+betalen|montant|totale|suma|importe|tax|vat|mwst|visa|mastercard|amex|discover|cash|change|balance|amount\s+due|credit|debit|savings|discount|member|items?\s+sold|approval|auth|phone|telephone|store\s*#|transaction|thank you|pin|ref#?|reference|issuer|purchase|card|seq|tid|mid|aid|tvr|tsi|arc|iad)\b/i;
+    const nonItemPattern = /\b(cashier|operator|register|terminal|merchant\s*id|invoice|receipt|customer\s+copy|address|street|avenue|road|highway|tel|www\.|\.com|date|time)\b/i;
     const items = [];
     const seen = new Set();
-    const addItem = (name, price) => {
-      const cleaned = cleanOcrName(name)
-        .replace(/^\d{3,}\s+/, '')
-        .replace(/^\d+\s*[xX@]\s*/, '')
+    const addItem = (name, price, quantity = 1) => {
+      let cleaned = cleanOcrName(name)
+        .replace(/^\d{4,}\s+/, '')
+        .replace(/^\d+(?:[.,]\d+)?\s*[xX@]\s*/, '')
+        .replace(/(?:\s+(?:USD|EUR|GBP)?\s*[$€£]?\s*\d{1,5}[.,]\d{2})+\s*$/gi, '')
         .replace(/\s{2,}/g, ' ')
         .trim();
+      if (/^(price|amount|charge|paid)$/i.test(cleaned)) cleaned = inferReceiptChargeName(fullText);
       if (cleaned.length < 2 || cleaned.length > 90 || /^\d[\d\s.,-]*$/.test(cleaned) || itemSkipPattern.test(cleaned)) return;
       const normalizedName = normalizeTitleCase(cleaned);
       const key = `${normalizedName}|${price}`;
-      if (seen.has(key)) return;
+      if (seen.has(key) || items.length >= 500) return;
       seen.add(key);
       items.push({
         id: uid('item'),
         name: normalizedName,
         price: roundMoney(price),
-        qty: 1,
+        qty: Math.max(0.01, Number(quantity) || 1),
         category: findCategory(normalizedName),
         image: productImage(normalizedName),
         assignedTo: '',
         confirmed: false,
-        confidence: Math.max(72, Math.min(99, Math.round(overallConfidence))),
+        confidence: Math.max(62, Math.min(99, Math.round(overallConfidence))),
         source: 'ocr'
       });
     };
 
-    let inItemSection = false;
     let pendingName = '';
-    let pendingPrice = null;
+    let sawPricedItem = false;
+    let reachedPaymentSection = false;
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index];
       const cleaned = cleanOcrName(line);
       if (categoryHeader.test(cleaned)) {
-        inItemSection = true;
         pendingName = '';
-        pendingPrice = null;
         continue;
       }
-      if (inItemSection && stopPattern.test(cleaned)) break;
-      if (!inItemSection) continue;
-      if (/^\d+\s*@/i.test(cleaned) || /^\d+.*\bF[0O]R\s*[\d.,]+/i.test(cleaned)) continue;
-      if (itemSkipPattern.test(cleaned)) continue;
-
-      const inlineMatch = cleaned.match(/^(.*?)\s+(?:USD\s*\$?\s*|\$\s*)?(\d{1,4}[.,]\d{2})(?:\s*[A-Z%*#])?$/i);
-      if (inlineMatch) {
-        const name = inlineMatch[1].trim() || pendingName;
-        const price = parsePriceToken(inlineMatch[2]);
-        if (name && price) addItem(name, price);
+      if (totalPattern.test(cleaned) || /^\s*(?:CREDIT|DEBIT|CASH|PAYMENT|APPROVED|VISA|MASTERCARD|AMEX|QTY|QUANTITY|UNIT\s+PRICE)\b/i.test(cleaned) || /^\s*F?['’]?AY\b/i.test(cleaned)) {
         pendingName = '';
-        pendingPrice = null;
+        if (sawPricedItem) reachedPaymentSection = true;
+        continue;
+      }
+      if (reachedPaymentSection || itemSkipPattern.test(cleaned) || nonItemPattern.test(cleaned) || /\b\d{1,2}:\d{2}\b/.test(cleaned) || /\b\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4}\b/.test(cleaned)) continue;
+
+      const amounts = priceMatches(line);
+      if (amounts.length) {
+        const lastAmount = amounts.at(-1);
+        let name = cleanOcrName(line.slice(0, lastAmount.index))
+          .replace(/(?:\s+(?:USD|EUR|GBP)?\s*[$€£]?\s*\d{1,5}[.,]\d{2})+\s*$/gi, '')
+          .trim();
+        let quantity = 1;
+        let linePrice = lastAmount.amount;
+        const quantityMatch = name.match(/^(\d{1,2}(?:[.,]\d+)?)\s*[xX]\s*(.+)$/);
+        if (quantityMatch) {
+          quantity = Number(quantityMatch[1].replace(',', '.')) || 1;
+          name = quantityMatch[2];
+        } else if (/^\d{1,2}\s+[A-Za-z]/.test(name) && amounts.length > 1) {
+          const leadingQuantity = name.match(/^(\d{1,2})\s+(.+)$/);
+          if (leadingQuantity) {
+            quantity = Number(leadingQuantity[1]) || 1;
+            name = leadingQuantity[2];
+          }
+        } else {
+          const trailingQuantity = name.match(/^(.+?[A-Za-z])\s+(\d{1,2})$/);
+          if (trailingQuantity) {
+            const candidateQuantity = Number(trailingQuantity[2]) || 1;
+            if (candidateQuantity > 1 && total && Math.abs(lastAmount.amount * candidateQuantity - total) <= 0.02) {
+              quantity = candidateQuantity;
+              name = trailingQuantity[1];
+              linePrice = total;
+            }
+          }
+        }
+        if ((!name || /^[$€£\d.,\s@xX-]+$/.test(name)) && pendingName) name = pendingName;
+        if (quantity === 1) {
+          const pendingQuantity = name.match(/^(.+?[A-Za-z])\s+(\d{1,2})$/);
+          if (pendingQuantity) {
+            const candidateQuantity = Number(pendingQuantity[2]) || 1;
+            if (candidateQuantity > 1 && total && Math.abs(linePrice * candidateQuantity - total) <= 0.02) {
+              quantity = candidateQuantity;
+              name = pendingQuantity[1];
+              linePrice = total;
+            }
+          }
+        }
+        if (name) {
+          addItem(name, linePrice, quantity);
+          sawPricedItem = true;
+        }
+        pendingName = '';
         continue;
       }
 
-      const priceOnly = parsePriceToken(cleaned);
-      if (priceOnly && /^[\s$]*(?:USD\s*\$?\s*)?[\d.,fFoO]+\s*$/i.test(cleaned)) {
-        if (pendingName) {
-          addItem(pendingName, priceOnly);
-          pendingName = '';
-        } else {
-          pendingPrice = priceOnly;
-        }
-        continue;
-      }
-
-      if (/[a-z]/i.test(cleaned) && cleaned.length >= 3) {
-        if (pendingPrice) {
-          addItem(cleaned, pendingPrice);
-          pendingPrice = null;
-          pendingName = '';
-        } else {
-          pendingName = cleaned;
-        }
+      if (/[a-z]/i.test(cleaned) && cleaned.length >= 3 && cleaned.length <= 90 && !/^\W+$/.test(cleaned)) {
+        pendingName = cleaned;
       }
     }
 
-    if (!items.length) {
-      for (const line of lines) {
-        if (itemSkipPattern.test(line)) continue;
-        const match = line.match(/^(.*?)\s+(?:\$|USD\s*\$?\s*)?(\d{1,4}[.,]\d{2})(?:\s*[A-Z%*#])?\s*$/i);
-        if (!match) continue;
-        const price = parsePriceToken(match[2]);
-        if (price) addItem(match[1], price);
+    if (!total) {
+      const serviceName = inferReceiptChargeName(fullText);
+      const explicitChargeLine = lines.find((line) => /\b(price|amount|charge|paid|pre-?pay|sale)\b/i.test(line) && priceMatches(line).length);
+      if (serviceName !== 'Receipt charge' || explicitChargeLine) {
+        const amounts = lines.flatMap((line) => priceMatches(line).map((entry) => entry.amount));
+        if (amounts.length) total = Math.max(...amounts);
       }
     }
+
+    const parsedSubtotal = roundMoney(items.reduce((sum, item) => sum + item.price, 0));
+    if (total && items.length > 1 && parsedSubtotal > total * 1.8) {
+      const exactTotalItems = items
+        .filter((item) => Math.abs(item.price - total) <= 0.02)
+        .sort((left, right) => {
+          const score = (item) => (item.qty > 1 ? 100 : 0) + item.name.replace(/[^a-z]/gi, '').length - (/qty|total|pay|change/i.test(item.name) ? 100 : 0);
+          return score(right) - score(left);
+        });
+      if (exactTotalItems.length) {
+        items.splice(0, items.length, exactTotalItems[0]);
+      }
+    }
+
+    if (!items.length && total) addItem(inferReceiptChargeName(fullText), total);
 
     return {
       merchant,
       date,
-      total,
+      total: roundMoney(total),
       items
     };
   }
@@ -3284,17 +3396,38 @@
 
   async function runReceiptOcr(receipt, ocrImageUrl = null) {
     const imageUrl = ocrImageUrl || receipt.imageUrl;
-    try {
-      updateOcrUI(0.05, 'Starting the receipt reader…');
-      const paddleResult = await runPaddleReceiptOcr(imageUrl);
-      updateOcrUI(0.82, 'Checking the detected items…');
-      const parsedPaddle = parseReceiptText(paddleResult.text, { confidence: paddleResult.confidence });
-      if (parsedPaddle.items.length >= 2 || (paddleResult.text && parsedPaddle.items.length && parsedPaddle.total)) {
-        await applyParsedReceipt(receipt, parsedPaddle);
-        return;
+    const localOcrParams = new URLSearchParams(window.location.search);
+    const forceBackupScanner = /^(localhost|127\.0\.0\.1)$/.test(window.location.hostname)
+      && localOcrParams.get('ocr') === 'tesseract';
+    const forcedLanguage = /^(deu|nld|spa|fra)$/.test(localOcrParams.get('ocr_lang') || '') ? localOcrParams.get('ocr_lang') : '';
+    let paddleCandidate = null;
+    let fallbackLanguages = forcedLanguage ? ['eng', forcedLanguage] : ['eng'];
+    if (!forceBackupScanner) {
+      try {
+        updateOcrUI(0.05, 'Starting the receipt reader…');
+        const paddleResult = await runPaddleReceiptOcr(imageUrl);
+        updateOcrUI(0.82, 'Checking the detected items…');
+        const parsedPaddle = parseReceiptText(paddleResult.text, { confidence: paddleResult.confidence });
+        paddleCandidate = parsedPaddle;
+        fallbackLanguages = receiptOcrLanguages(paddleResult.text);
+        let coverage = parsedReceiptCoverage(parsedPaddle);
+        if (parsedPaddle.items.length && coverage < 0.45 && imageUrl !== receipt.imageUrl) {
+          updateOcrUI(0.86, 'Checking the full photo for missed lines…');
+          const fullPhotoResult = await runPaddleReceiptOcr(receipt.imageUrl);
+          const fullPhotoParsed = parseReceiptText(fullPhotoResult.text, { confidence: fullPhotoResult.confidence });
+          if (parsedReceiptQuality(fullPhotoParsed) > parsedReceiptQuality(paddleCandidate)) {
+            paddleCandidate = fullPhotoParsed;
+            coverage = parsedReceiptCoverage(fullPhotoParsed);
+          }
+          fallbackLanguages = receiptOcrLanguages(`${paddleResult.text}\n${fullPhotoResult.text}`);
+        }
+        if (paddleCandidate.items.length && (!paddleCandidate.total || coverage >= 0.45)) {
+          await applyParsedReceipt(receipt, paddleCandidate);
+          return;
+        }
+      } catch (error) {
+        console.warn('High-accuracy OCR unavailable; using fallback.', error?.message || error);
       }
-    } catch (error) {
-      console.warn('High-accuracy OCR unavailable; using fallback.', error?.message || error);
     }
 
     if (!window.Tesseract) {
@@ -3304,25 +3437,85 @@
 
     try {
       updateOcrUI(0.12, 'Using the backup scanner…');
-      const result = await window.Tesseract.recognize(imageUrl, 'eng', {
-        tessedit_pageseg_mode: '6',
-        preserve_interword_spaces: '1',
-        logger: (message) => {
-          const statusMap = {
-            'loading tesseract core': 'Loading the receipt reader…',
-            'initializing tesseract': 'Starting the scanner…',
-            'loading language traineddata': 'Loading the language model…',
-            'initializing api': 'Preparing recognition…',
-            'recognizing text': 'Reading items and prices…'
-          };
-          const status = statusMap[message.status] || 'Reading your receipt…';
-          updateOcrUI(0.12 + Math.max(0, Math.min(1, message.progress || 0)) * 0.82, status);
+      const workerPath = new URL(TESSERACT_WORKER, window.location.href).href;
+      const corePath = new URL(TESSERACT_CORE, window.location.href).href.replace(/\/$/, '');
+      const langPath = new URL(TESSERACT_LANG, window.location.href).href.replace(/\/$/, '');
+      const logger = (message) => {
+        const statusMap = {
+          'loading tesseract core': 'Loading the receipt reader…',
+          'initializing tesseract': 'Starting the scanner…',
+          'loading language traineddata': 'Loading the language model…',
+          'initializing api': 'Preparing recognition…',
+          'recognizing text': 'Reading items and prices…'
+        };
+        const status = statusMap[message.status] || 'Reading your receipt…';
+        updateOcrUI(0.12 + Math.max(0, Math.min(1, message.progress || 0)) * 0.82, status);
+      };
+      const worker = await window.Tesseract.createWorker(
+        fallbackLanguages,
+        window.Tesseract.OEM?.LSTM_ONLY || 1,
+        {
+          workerPath,
+          corePath,
+          langPath,
+          gzip: true,
+          logger
         }
-      });
-      const parsed = parseReceiptText(result.data.text, result.data);
-      await applyParsedReceipt(receipt, parsed);
+      );
+      const candidates = [paddleCandidate].filter(Boolean);
+      try {
+        await worker.setParameters({
+          tessedit_pageseg_mode: window.Tesseract.PSM?.SINGLE_BLOCK || '6',
+          preserve_interword_spaces: '1'
+        });
+        const croppedResult = await worker.recognize(imageUrl);
+        if (forceBackupScanner) console.info('Backup OCR cropped text', croppedResult.data.text);
+        const croppedParsed = parseReceiptText(croppedResult.data.text, croppedResult.data);
+        candidates.push(croppedParsed);
+
+        const croppedIsWeak = parsedReceiptQuality(croppedParsed) < 60
+          || parsedReceiptCoverage(croppedParsed) < 0.35
+          || Number(croppedResult.data.confidence || 0) < 75;
+        if (croppedIsWeak && imageUrl !== receipt.imageUrl) {
+          updateOcrUI(0.68, 'Trying the natural receipt colors…');
+          const naturalCropUrl = await autoCropReceipt(receipt.imageUrl, false);
+          if (naturalCropUrl !== receipt.imageUrl && naturalCropUrl !== imageUrl) {
+            const naturalResult = await worker.recognize(naturalCropUrl);
+            if (forceBackupScanner) console.info('Backup OCR natural crop text', naturalResult.data.text);
+            candidates.push(parseReceiptText(naturalResult.data.text, naturalResult.data));
+          }
+        }
+        if (imageUrl !== receipt.imageUrl && (croppedIsWeak || parsedReceiptQuality(paddleCandidate) < 45)) {
+          updateOcrUI(0.76, 'Checking the full photo for missed lines…');
+          await worker.setParameters({
+            tessedit_pageseg_mode: window.Tesseract.PSM?.SPARSE_TEXT || '11',
+            preserve_interword_spaces: '1'
+          });
+          const fullResult = await worker.recognize(receipt.imageUrl);
+          if (forceBackupScanner) console.info('Backup OCR full text', fullResult.data.text);
+          candidates.push(parseReceiptText(fullResult.data.text, fullResult.data));
+        }
+      } finally {
+        await worker.terminate();
+      }
+      let bestParsed = candidates.reduce((best, candidate) => (
+        parsedReceiptQuality(candidate) > parsedReceiptQuality(best) ? candidate : best
+      ), candidates[0] || { merchant: 'Scanned receipt', date: localISO(), total: 0, items: [] });
+      const candidateTotals = candidates
+        .filter((candidate) => candidate?.items?.length && Number(candidate.total) > 0)
+        .map((candidate) => Number(candidate.total));
+      const totalsDisagree = candidateTotals.length > 1
+        && Math.max(...candidateTotals) - Math.min(...candidateTotals) > 0.02;
+      if (totalsDisagree && parsedReceiptQuality(paddleCandidate) < 45) {
+        bestParsed = { ...bestParsed, total: 0, items: [] };
+      }
+      await applyParsedReceipt(receipt, bestParsed);
     } catch (error) {
       console.error('OCR failed', error);
+      if (paddleCandidate?.items?.length) {
+        await applyParsedReceipt(receipt, paddleCandidate);
+        return;
+      }
       state.ocr = null;
       receipt.merchant = receipt.merchant === 'Reading receipt…' ? 'New receipt' : receipt.merchant;
       persistState();

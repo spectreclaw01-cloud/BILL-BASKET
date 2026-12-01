@@ -47,7 +47,7 @@ export default function RootLayout({
         <script src="/assets/vendor/heic-to.js" defer />
         <script src="/assets/vendor/email.min.js" defer />
         <script src="/assets/vendor/paddleocr.js" defer />
-        <script src="/app.js?v=security-1" defer />
+        <script src="/app.js?v=ocr-12" defer />
       </head>
       <body>{children}</body>
     </html>

@@ -41,5 +41,10 @@ yarn-error.log*
 /outputs/
 /work/
 
+# Downloaded and checksum-verified OCR runtime assets
+/public/assets/vendor/tesseract/worker.min.js
+/public/assets/vendor/tesseract-core/*.wasm.js
+/public/assets/vendor/tessdata/*.traineddata.gz
+
 # OS metadata
 .DS_Store
