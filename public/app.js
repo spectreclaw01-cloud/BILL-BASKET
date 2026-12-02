@@ -2,6 +2,7 @@
   'use strict';
 
   const DOMPurify = window.DOMPurify;
+  const ReceiptIntelligence = window.BillBasketReceiptIntelligence;
   const PURIFY_CONFIG = Object.freeze({
     USE_PROFILES: { html: true, svg: true, svgFilters: true },
     ADD_ATTR: ['target']
@@ -9,19 +10,26 @@
   if (!DOMPurify || typeof DOMPurify.sanitize !== 'function') {
     throw new Error('HTML sanitizer unavailable.');
   }
+  if (!ReceiptIntelligence || typeof ReceiptIntelligence.enrichReceipt !== 'function') {
+    throw new Error('Receipt intelligence unavailable.');
+  }
 
   const STORAGE_KEY = 'billBasketState.v3';
   const MEDIA_DB = 'billBasketMedia.v3';
   const MEDIA_STORE = 'receiptImages';
   const RECEIPT_PLACEHOLDER_IMAGE = 'assets/receipt-placeholder.svg';
+  const PRODUCT_PLACEHOLDER_IMAGE = 'assets/product-placeholder.svg';
   const PDF_WORKER = 'assets/vendor/pdf.worker.min.js';
   const TESSERACT_WORKER = 'assets/vendor/tesseract/worker.min.js';
   const TESSERACT_CORE = 'assets/vendor/tesseract-core';
   const TESSERACT_LANG = 'assets/vendor/tessdata';
   const SYNC_ENDPOINT = '/api/sync';
   const MEDIA_ENDPOINT = '/api/media';
+  const GMAIL_STATUS_ENDPOINT = '/api/gmail/status';
+  const GMAIL_SEND_ENDPOINT = '/api/gmail/send';
   const LEGACY_BASKET_IDS = Object.fromEntries([['YWx5c2U=', 'person-a'], ['c2ViYXM=', 'person-b']]);
   const syncRuntime = { revision: 0, ready: false, saving: false, dirty: false, saveTimer: null, pollTimer: null, user: null };
+  const gmailRuntime = { loading: true, configured: false, connected: false, senderEmail: '', connectedAt: '', lastError: '' };
   const THEME_KEY = 'billBasketTheme.v1';
   const THEME_MODES = ['auto', 'light', 'dark'];
   const THEME_LABELS = { auto: 'Auto', light: 'Light', dark: 'Dark' };
@@ -69,18 +77,6 @@
     yearly: 'Yearly'
   };
 
-  const PRODUCT_IMAGES = {
-    produce: 'assets/products/bananas.jpg',
-    dairy: 'assets/products/milk.jpg',
-    bakery: 'assets/products/bread.jpg',
-    meat: 'assets/products/chicken.jpg',
-    pantry: 'assets/products/pasta.jpg',
-    coffee: 'assets/products/coffee.jpg',
-    household: 'assets/products/detergent.jpg',
-    snacks: 'assets/products/tomatoes.jpg',
-    other: 'assets/products/tomatoes.jpg'
-  };
-
   const CATEGORY_KEYWORDS = [
     { category: 'household', words: ['detergent', 'soap', 'cleaner', 'paper towel', 'toilet paper', 'tissue', 'trash bag', 'dish', 'laundry', 'sponge', 'shampoo', 'toothpaste', 'storage bag'] },
     { category: 'produce', words: ['banana', 'apple', 'tomato', 'lettuce', 'spinach', 'avocado', 'onion', 'potato', 'carrot', 'berry', 'berries', 'orange', 'lemon', 'lime', 'pepper', 'broccoli', 'cucumber', 'fruit', 'vegetable'] },
@@ -110,7 +106,6 @@
   let reminderScheduleId = null;
   let reminderMode = 'nudge';
   let peopleDraft = null;
-  let autoSendingReminders = false;
   let deferredInstallPrompt = null;
 
   function uid(prefix = 'id') {
@@ -179,10 +174,6 @@
     const next = new Date(date);
     next.setDate(next.getDate() + amount);
     return next;
-  }
-
-  function dateDaysAgo(amount) {
-    return localISO(addDays(new Date(), -amount));
   }
 
   function formatDateLong(iso, options = {}) {
@@ -302,18 +293,15 @@
     return 'other';
   }
 
-  function productImage(name) {
-    const source = String(name || '').toLowerCase();
-    if (source.includes('banana')) return 'assets/products/bananas.jpg';
-    if (source.includes('milk') || source.includes('yogurt') || source.includes('cream')) return 'assets/products/milk.jpg';
-    if (source.includes('egg')) return 'assets/products/eggs.jpg';
-    if (source.includes('bread') || source.includes('sourdough') || source.includes('bagel')) return 'assets/products/bread.jpg';
-    if (source.includes('coffee') || source.includes('espresso')) return 'assets/products/coffee.jpg';
-    if (source.includes('tomato')) return 'assets/products/tomatoes.jpg';
-    if (source.includes('chicken') || source.includes('beef') || source.includes('pork') || source.includes('salmon')) return 'assets/products/chicken.jpg';
-    if (source.includes('pasta') || source.includes('noodle') || source.includes('rice')) return 'assets/products/pasta.jpg';
-    if (source.includes('soap') || source.includes('detergent') || source.includes('cleaner') || source.includes('paper')) return 'assets/products/detergent.jpg';
-    return PRODUCT_IMAGES[findCategory(source)] || PRODUCT_IMAGES.other;
+  function productImage() {
+    return PRODUCT_PLACEHOLDER_IMAGE;
+  }
+
+  function itemHasVerifiedPhoto(item) {
+    const source = String(item?.image || '');
+    return /^data:image\/(?:jpeg|png|webp);base64,/i.test(source)
+      || /^\/api\/products\/\d{8,14}\/image$/i.test(source)
+      || /^\/api\/media\/product-[a-z0-9-]{8,100}$/i.test(source);
   }
 
   function categoryLabel(category) {
@@ -331,22 +319,6 @@
     return labels[category] || 'Other';
   }
 
-  function makeItem(name, price, assignedTo = '', confirmed = false, category = null) {
-    const safeCategory = category || findCategory(name);
-    return {
-      id: uid('item'),
-      name,
-      price: roundMoney(price),
-      qty: 1,
-      category: safeCategory,
-      image: productImage(name),
-      assignedTo,
-      confirmed,
-      confidence: 96,
-      source: 'sample'
-    };
-  }
-
   function seedState() {
     const today = localISO();
     return {
@@ -359,7 +331,7 @@
       members: DEFAULT_MEMBERS.map((member) => ({ ...member })),
       contactEmails: { 'person-a': '', 'person-b': '' },
       reminderSchedules: [],
-      emailSettings: { serviceId: '', templateId: '', publicKey: '', fromName: 'Bill Basket', autoSend: true },
+      productLibrary: [],
       receipts: []
     };
   }
@@ -386,10 +358,31 @@
       id: normalizeEntityId(item?.id, 'item'),
       name: String(item?.name || '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 240),
       price: roundMoney(Math.max(0, Number(item?.price) || 0)),
-      qty: Math.max(1, Math.min(999, Number(item?.qty) || 1)),
+      qty: Math.max(0.01, Math.min(999, Number(item?.qty) || 1)),
+      rawName: String(item?.rawName || item?.name || '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 240),
+      barcode: /^\d{8,14}$/.test(String(item?.barcode || '')) ? String(item.barcode) : '',
       assignedTo: normalizeBasketId(item?.assignedTo),
-      confirmed: Boolean(item?.confirmed)
+      confirmed: Boolean(item?.confirmed),
+      needsAction: Boolean(item?.needsAction),
+      reviewReason: String(item?.reviewReason || '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 500),
+      recognitionMethod: ['ocr', 'starter', 'household', 'barcode', 'arithmetic', 'manual', 'user-confirmed'].includes(item?.recognitionMethod)
+        ? item.recognitionMethod
+        : (item?.source === 'manual' ? 'manual' : 'ocr'),
+      matchScore: Math.max(0, Math.min(1, Number(item?.matchScore) || 0)),
+      inferredPrice: Boolean(item?.inferredPrice)
     }));
+    const reconciliation = receipt?.reconciliation && typeof receipt.reconciliation === 'object'
+      ? {
+          status: String(receipt.reconciliation.status || '').slice(0, 32),
+          needsAction: Boolean(receipt.reconciliation.needsAction),
+          itemsTotal: roundMoney(Math.max(0, Number(receipt.reconciliation.itemsTotal) || 0)),
+          total: roundMoney(Math.max(0, Number(receipt.reconciliation.total) || 0)),
+          subtotal: roundMoney(Math.max(0, Number(receipt.reconciliation.subtotal) || 0)),
+          tax: roundMoney(Math.max(0, Number(receipt.reconciliation.tax) || 0)),
+          difference: roundMoney(Number(receipt.reconciliation.difference) || 0),
+          message: String(receipt.reconciliation.message || '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 500)
+        }
+      : null;
     return {
       ...receipt,
       id: normalizeEntityId(receipt?.id, 'receipt'),
@@ -397,7 +390,12 @@
       date: /^\d{4}-\d{2}-\d{2}$/.test(String(receipt?.date || '')) ? receipt.date : localISO(),
       status: receipt?.status === 'complete' ? 'complete' : 'review',
       total: roundMoney(Math.max(0, Number(receipt?.total) || 0)),
+      subtotal: roundMoney(Math.max(0, Number(receipt?.subtotal) || 0)),
+      tax: roundMoney(Math.max(0, Number(receipt?.tax) || 0)),
+      storeId: String(receipt?.storeId || '').replace(/[^a-z0-9-]/gi, '').slice(0, 40),
+      totalInferred: Boolean(receipt?.totalInferred),
       items,
+      reconciliation,
       paymentStatus: normalizePaymentStatus(receipt?.paymentStatus)
     };
   }
@@ -487,9 +485,8 @@
       loaded.reminderSchedules = Array.isArray(loaded.reminderSchedules)
         ? loaded.reminderSchedules.map(normalizeReminderSchedule)
         : [];
-      loaded.emailSettings = loaded.emailSettings && typeof loaded.emailSettings === 'object'
-        ? { serviceId: '', templateId: '', publicKey: '', fromName: 'Bill Basket', autoSend: true, ...loaded.emailSettings }
-        : { serviceId: '', templateId: '', publicKey: '', fromName: 'Bill Basket', autoSend: true };
+      loaded.productLibrary = ReceiptIntelligence.normalizeProductLibrary(loaded.productLibrary);
+      delete loaded.emailSettings;
       loaded.members = normalizeMembers(loaded.members);
       const memberEmails = Object.fromEntries(loaded.members.filter((member) => member.email).map((member) => [member.id, member.email]));
       const legacyContactEmails = Object.fromEntries(Object.entries(loaded.contactEmails || {}).map(([id, email]) => [normalizeBasketId(id), email]));
@@ -520,11 +517,13 @@
         calendarMonth: state.calendarMonth,
         recurringCharges: state.recurringCharges || [],
         reminderSchedules: state.reminderSchedules || [],
-        emailSettings: state.emailSettings || { serviceId: '', templateId: '', publicKey: '', fromName: 'Bill Basket', autoSend: true },
+        productLibrary: state.productLibrary || [],
         members: state.members || DEFAULT_MEMBERS,
         contactEmails: state.contactEmails || {},
         receipts: state.receipts.map((receipt) => {
-          const { imageUrl, ...rest } = receipt;
+          const rest = { ...receipt };
+          delete rest.imageUrl;
+          delete rest.sampleImage;
           return rest;
         })
       };
@@ -540,10 +539,13 @@
     return {
       recurringCharges: state.recurringCharges || [],
       reminderSchedules: state.reminderSchedules || [],
+      productLibrary: state.productLibrary || [],
       members: state.members || DEFAULT_MEMBERS,
       contactEmails: state.contactEmails || {},
       receipts: (state.receipts || []).map((receipt) => {
-        const { imageUrl, sampleImage, ...rest } = receipt;
+        const rest = { ...receipt };
+        delete rest.imageUrl;
+        delete rest.sampleImage;
         return rest;
       })
     };
@@ -553,13 +555,14 @@
     if (!shared) return false;
     const genericNames = new Set(['House', 'Person 1', 'Person 2']);
     const customizedMembers = (shared.members || []).some((member) => member?.name && !genericNames.has(member.name));
-    return Boolean((shared.receipts || []).length || (shared.recurringCharges || []).length || customizedMembers);
+    return Boolean((shared.receipts || []).length || (shared.recurringCharges || []).length || (shared.productLibrary || []).length || customizedMembers);
   }
 
   function applySharedState(shared) {
     const source = shared || {};
     state.recurringCharges = Array.isArray(source.recurringCharges) ? source.recurringCharges.map(normalizeRecurringCharge) : [];
     state.reminderSchedules = Array.isArray(source.reminderSchedules) ? source.reminderSchedules.map(normalizeReminderSchedule) : [];
+    state.productLibrary = ReceiptIntelligence.normalizeProductLibrary(source.productLibrary);
     state.members = normalizeMembers(source.members);
     state.contactEmails = source.contactEmails && typeof source.contactEmails === 'object' ? source.contactEmails : {};
     state.receipts = (Array.isArray(source.receipts) ? source.receipts : []).map(normalizeReceipt);
@@ -728,16 +731,21 @@
     }
   }
 
+  async function uploadMediaImage(key, dataUrl) {
+    const blob = await (await fetch(dataUrl)).blob();
+    const response = await fetch(`${MEDIA_ENDPOINT}/${encodeURIComponent(key)}`, {
+      method: 'PUT',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': blob.type || 'image/jpeg' },
+      body: blob
+    });
+    if (!response.ok) throw new Error('Private photo upload failed.');
+    return `${MEDIA_ENDPOINT}/${key}`;
+  }
+
   async function uploadReceiptImage(key, dataUrl) {
     try {
-      const blob = await (await fetch(dataUrl)).blob();
-      const response = await fetch(`${MEDIA_ENDPOINT}/${encodeURIComponent(key)}`, {
-        method: 'PUT',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': blob.type || 'image/jpeg' },
-        body: blob
-      });
-      if (!response.ok) throw new Error('Receipt photo upload failed.');
+      await uploadMediaImage(key, dataUrl);
     } catch (error) {
       console.warn('Could not sync receipt photo', error);
       toast('Receipt synced, but its photo is still only on this phone. Keep this tab online and try again.', 'error');
@@ -848,6 +856,8 @@
     const source = String(value || '');
     if (/^data:image\/(?:jpeg|png|webp);base64,[a-z0-9+/=\s]+$/i.test(source)) return source;
     if (/^assets\/[a-z0-9._/-]+$/i.test(source) && !source.includes('..')) return source;
+    if (/^\/api\/products\/\d{8,14}\/image$/i.test(source)) return source;
+    if (/^\/api\/media\/product-[a-z0-9-]{8,100}$/i.test(source)) return source;
     return fallback;
   }
 
@@ -859,8 +869,18 @@
     return roundMoney((receipt.items || []).reduce((sum, item) => sum + Number(item.price || 0), 0));
   }
 
+  function receiptActionItems(receipt) {
+    return (receipt?.items || []).filter((item) => item.needsAction);
+  }
+
+  function receiptNeedsAction(receipt) {
+    return Boolean(receipt?.totalInferred || receipt?.reconciliation?.needsAction || receiptActionItems(receipt).length);
+  }
+
   function receiptIsReady(receipt) {
-    return Boolean(receipt?.items?.length) && receipt.items.every((item) => item.assignedTo);
+    return Boolean(receipt?.items?.length)
+      && receipt.items.every((item) => item.assignedTo)
+      && !receiptNeedsAction(receipt);
   }
 
   function receiptStatus(receipt) {
@@ -872,6 +892,7 @@
     const status = receiptStatus(receipt);
     if (status === 'complete') return 'Completed';
     if (status === 'ready') return 'Ready to finalize';
+    if (receiptNeedsAction(receipt)) return 'Needs action';
     return 'Needs review';
   }
 
@@ -944,6 +965,7 @@
   function monthlyPendingFor(personId) {
     const pending = { receipts: 0, recurring: 0, total: 0, lines: [] };
     state.receipts.forEach((receipt) => {
+      if (receipt.status !== 'complete') return;
       const calc = calculateReceipt(receipt);
       const share = calc.baskets[personId];
       if (!share || !share.items.length || paymentStatusFor(receipt, personId) === 'paid') return;
@@ -974,19 +996,14 @@
   }
 
   function emailSenderConfigured() {
-    const settings = state.emailSettings || {};
-    return Boolean(settings.serviceId && settings.templateId && settings.publicKey);
+    return gmailRuntime.connected;
   }
 
   function openEmailSettings() {
-    const settings = state.emailSettings || {};
-    $('#email-service-input').value = settings.serviceId || '';
-    $('#email-template-input').value = settings.templateId || '';
-    $('#email-public-key-input').value = settings.publicKey || '';
-    $('#email-from-name-input').value = settings.fromName || 'Bill Basket';
-    $('#email-auto-send-input').checked = settings.autoSend !== false;
     const modal = $('#email-settings-modal');
     if (!modal.open) modal.showModal();
+    updateGmailSettingsModal();
+    refreshGmailStatus();
   }
 
   function closeEmailSettings() {
@@ -994,88 +1011,145 @@
     if (modal.open) modal.close();
   }
 
-  function saveEmailSettings() {
-    const settings = {
-      serviceId: $('#email-service-input').value.trim(),
-      templateId: $('#email-template-input').value.trim(),
-      publicKey: $('#email-public-key-input').value.trim(),
-      fromName: $('#email-from-name-input').value.trim() || 'Bill Basket',
-      autoSend: $('#email-auto-send-input').checked
-    };
-    if (!settings.serviceId || !settings.templateId || !settings.publicKey) {
-      toast('Enter the EmailJS service ID, template ID, and public key.', 'error');
-      return;
+  function updateGmailSettingsModal() {
+    const status = $('#gmail-connection-status');
+    const detail = $('#gmail-connection-detail');
+    const connect = $('#gmail-connect-button');
+    const disconnect = $('#gmail-disconnect-button');
+    if (!status || !detail || !connect || !disconnect) return;
+    if (gmailRuntime.loading) {
+      status.textContent = 'Checking Gmail…';
+      detail.textContent = 'Confirming the shared household sender.';
+    } else if (!gmailRuntime.configured) {
+      status.textContent = 'Administrator setup required';
+      detail.textContent = 'The Google OAuth credentials must be added to the hosted app once. No Gmail password is stored.';
+    } else if (gmailRuntime.connected) {
+      status.textContent = 'Gmail connected';
+      detail.textContent = `${gmailRuntime.senderEmail} sends household reminders, including while Bill Basket is closed.${gmailRuntime.lastError ? ` Last delivery issue: ${gmailRuntime.lastError}` : ''}`;
+    } else {
+      status.textContent = 'Gmail is not connected';
+      detail.textContent = 'Choose one Gmail account and approve send-only access once.';
     }
-    state.emailSettings = settings;
-    persistState();
-    closeEmailSettings();
-    renderMonthlyReminders();
-    toast('Email sender connected. Due monthly reminders can now send directly.', 'success');
-    maybeAutoSendMonthlyReminders();
+    connect.hidden = gmailRuntime.connected;
+    connect.disabled = gmailRuntime.loading || !gmailRuntime.configured;
+    disconnect.hidden = !gmailRuntime.connected;
   }
 
-  function clearEmailSettings() {
-    state.emailSettings = { serviceId: '', templateId: '', publicKey: '', fromName: 'Bill Basket', autoSend: true };
-    persistState();
-    openEmailSettings();
-    renderMonthlyReminders();
-    toast('Email sender disconnected.', 'success');
+  async function refreshGmailStatus(options = {}) {
+    if (!options.silent) gmailRuntime.loading = true;
+    updateGmailSettingsModal();
+    try {
+      const response = await fetch(GMAIL_STATUS_ENDPOINT, {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' }
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error || 'Could not check Gmail.');
+      gmailRuntime.configured = Boolean(payload.configured);
+      gmailRuntime.connected = Boolean(payload.connected);
+      gmailRuntime.senderEmail = String(payload.senderEmail || '');
+      gmailRuntime.connectedAt = String(payload.connectedAt || '');
+      gmailRuntime.lastError = String(payload.lastError || '');
+    } catch (error) {
+      gmailRuntime.connected = false;
+      gmailRuntime.lastError = error?.message || 'Could not check Gmail.';
+      if (!options.silent) toast(gmailRuntime.lastError, 'error');
+    } finally {
+      gmailRuntime.loading = false;
+      updateGmailSettingsModal();
+      renderMonthlyReminders();
+    }
+    return gmailRuntime;
+  }
+
+  function connectGmail() {
+    if (!gmailRuntime.configured) {
+      toast('The hosted app needs its Google OAuth credentials before Gmail can connect.', 'error');
+      return;
+    }
+    const returnTo = `${window.location.pathname}${window.location.search}`;
+    const connectUrl = new URL('/api/gmail/connect', window.location.origin);
+    connectUrl.searchParams.set('return_to', returnTo);
+    window.location.assign(connectUrl.toString());
+  }
+
+  async function disconnectGmail() {
+    if (!gmailRuntime.connected) return;
+    if (!window.confirm(`Disconnect ${gmailRuntime.senderEmail || 'the Gmail sender'} from Bill Basket? Automatic reminders will pause.`)) return;
+    try {
+      const response = await fetch(GMAIL_STATUS_ENDPOINT, {
+        method: 'DELETE',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' }
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error || 'Could not disconnect Gmail.');
+      gmailRuntime.connected = false;
+      gmailRuntime.senderEmail = '';
+      gmailRuntime.lastError = '';
+      updateGmailSettingsModal();
+      renderMonthlyReminders();
+      toast('Gmail disconnected. Automatic reminders are paused.', 'success');
+    } catch (error) {
+      toast(error?.message || 'Could not disconnect Gmail.', 'error');
+    }
   }
 
   async function sendEmailThroughProvider(toEmail, toName, subject, message) {
-    if (!emailSenderConfigured()) throw new Error('Connect an email sender first.');
-    if (!window.emailjs?.send) throw new Error('Email sender library did not load.');
-    const params = {
-      to_email: toEmail,
-      to_name: toName,
-      subject,
-      message,
-      from_name: state.emailSettings.fromName || 'Bill Basket'
-    };
-    const sendPromise = window.emailjs.send(
-      state.emailSettings.serviceId,
-      state.emailSettings.templateId,
-      params,
-      { publicKey: state.emailSettings.publicKey }
-    );
-    const timeoutPromise = new Promise((_, reject) => {
-      window.setTimeout(() => reject(new Error('Email provider timed out after 20 seconds.')), 20000);
+    if (!emailSenderConfigured()) throw new Error('Connect Gmail first.');
+    const response = await fetch(GMAIL_SEND_ENDPOINT, {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        toEmail,
+        toName,
+        subject,
+        message
+      })
     });
-    return Promise.race([sendPromise, timeoutPromise]);
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const error = new Error(payload.error || 'Gmail could not send the reminder.');
+      error.status = response.status;
+      throw error;
+    }
+    return payload;
   }
 
-  async function maybeAutoSendMonthlyReminders() {
-    if (autoSendingReminders || !emailSenderConfigured() || state.emailSettings?.autoSend === false) return;
-    autoSendingReminders = true;
-    try {
-      const currentMonth = monthStartISO();
-      const todayDay = parseLocalDate(localISO()).getDate();
-      const dueSchedules = (state.reminderSchedules || []).filter((schedule) => (
-        schedule.active !== false &&
-        schedule.dayOfMonth <= todayDay &&
-        schedule.lastSentMonth !== currentMonth
-      ));
-      for (const schedule of dueSchedules) {
-        const pending = monthlyPendingFor(schedule.personId);
-        if (!pending.total || !schedule.email) continue;
-        const draft = monthlyReminderDraft(schedule.personId, schedule.id);
-        try {
-          await sendEmailThroughProvider(schedule.email, basketLabel(schedule.personId), draft.subject, draft.message);
-          schedule.lastSentMonth = currentMonth;
-          schedule.lastSentAt = new Date().toISOString();
-          schedule.lastSendError = '';
-          persistState();
-          toast(`Monthly reminder sent automatically to ${basketLabel(schedule.personId)}.`, 'success');
-        } catch (error) {
-          schedule.lastSendError = error?.text || error?.message || 'Email delivery failed';
-          persistState();
-          toast(`Could not auto-send ${basketLabel(schedule.personId)}’s reminder: ${schedule.lastSendError}`, 'error');
-        }
-      }
-      renderMonthlyReminders();
-    } finally {
-      autoSendingReminders = false;
+  function handleGmailReturnStatus() {
+    const url = new URL(window.location.href);
+    const result = url.searchParams.get('gmail');
+    if (!result) return;
+    const messages = {
+      connected: ['Gmail connected. Automatic reminders now work even when Bill Basket is closed.', 'success'],
+      cancelled: ['Gmail connection was cancelled. Nothing changed.', 'error'],
+      'permission-missing': ['Bill Basket needs Gmail send permission to deliver reminders.', 'error'],
+      'invalid-state': ['The Gmail connection request expired. Please try again.', 'error'],
+      'not-configured': ['The hosted app still needs its Google OAuth credentials.', 'error'],
+      'storage-unavailable': ['Gmail storage is unavailable right now.', 'error'],
+      failed: ['Gmail could not be connected. Please try again.', 'error']
+    };
+    const [message, type] = messages[result] || ['Gmail connection did not finish.', 'error'];
+    toast(message, type);
+    url.searchParams.delete('gmail');
+    url.searchParams.delete('gmail_detail');
+    window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+  }
+
+  async function flushSharedStateForEmail() {
+    if (!syncRuntime.ready || !navigator.onLine) throw new Error('Connect to the internet and let the household finish syncing first.');
+    const deadline = Date.now() + 8000;
+    while (syncRuntime.saving && Date.now() < deadline) {
+      await new Promise((resolve) => window.setTimeout(resolve, 100));
     }
+    if (syncRuntime.saving) throw new Error('The household is still syncing. Try Send again in a moment.');
+    syncRuntime.dirty = true;
+    await pushSharedState();
+    if (syncRuntime.dirty) throw new Error('The household email could not be synced. Try again when the connection is stable.');
   }
 
   function syncReminderScheduleControls(personId) {
@@ -1103,7 +1177,8 @@
     const container = $('#monthly-reminders-section');
     if (!container) return;
     const configured = emailSenderConfigured();
-    const settingsButton = `<button class="button button-outline" data-action="open-email-settings">${icon('mail')} ${configured ? 'Email sender' : 'Connect sender'}</button>`;
+    const settingsLabel = gmailRuntime.loading ? 'Checking Gmail…' : configured ? 'Gmail sender' : 'Connect Gmail';
+    const settingsButton = `<button class="button button-outline" data-action="open-email-settings">${icon('mail')} ${settingsLabel}</button>`;
     const schedules = (state.reminderSchedules || []).filter((schedule) => BASKETS.some((member) => member.id === schedule.personId));
     if (!schedules.length) {
       container.className = 'monthly-reminders-card is-empty';
@@ -1115,7 +1190,7 @@
             <button class="button button-outline" data-action="refresh-monthly-reminders">${icon('repeat')} Refresh pending</button>
           </div>
         </div>
-        <div class="monthly-reminders-empty">${icon('mail')}<div><strong>No monthly reminders yet</strong><p>Open any person’s Nudge email and turn on <b>Repeat every month</b>. ${configured ? 'Direct email sending is connected.' : 'Connect a sender to send automatically.'}</p></div></div>`, PURIFY_CONFIG);
+        <div class="monthly-reminders-empty">${icon('mail')}<div><strong>No monthly reminders yet</strong><p>Open any person’s Nudge email and turn on <b>Repeat every month</b>. ${configured ? 'Gmail will deliver it in the background.' : 'Connect Gmail once to enable automatic delivery.'}</p></div></div>`, PURIFY_CONFIG);
       return;
     }
 
@@ -1142,7 +1217,7 @@
             : !pending.total
               ? 'Nothing pending'
               : due
-                ? (configured && state.emailSettings?.autoSend !== false ? 'Auto-sending' : 'Ready to send')
+                ? (configured ? 'Scheduled to send' : 'Gmail needed')
                 : `Next ${formatDateShort(nextDate)}`;
           return `<article class="monthly-reminder-item ${due && pending.total ? 'is-due' : ''}" style="--member-color:${safeCssColor(member.color)};--member-soft:${safeCssColor(member.soft, '#e4f3ed')}">
             <span class="basket-avatar">${escapeHtml(member.initial)}</span>
@@ -1153,7 +1228,7 @@
           </article>`;
         }).join('')}
       </div>
-      <p class="monthly-reminder-footnote">${configured ? (state.emailSettings?.autoSend !== false ? 'Auto-send is enabled while Bill Basket is open. Delivery results are saved on each reminder.' : 'Email sender is connected. Use Prepare email to send directly.') : 'Connect an email sender to send directly instead of opening your email app.'}</p>`, PURIFY_CONFIG);
+      <p class="monthly-reminder-footnote">${configured ? `Automatic Gmail delivery runs in the background—even when Bill Basket is closed.${gmailRuntime.lastError ? ` Last delivery issue: ${escapeHtml(gmailRuntime.lastError)}` : ''}` : gmailRuntime.configured ? 'Connect Gmail once to send reminders directly and automatically.' : 'Google OAuth administrator setup is still required before Gmail can connect.'}</p>`, PURIFY_CONFIG);
   }
 
   function toast(message, type = 'success') {
@@ -1496,12 +1571,17 @@
     const finalized = receipt.status === 'complete';
     const ready = receiptIsReady(receipt);
     const unconfirmed = Math.max(0, calc.itemCount - calc.confirmedCount);
+    const actionItems = receiptActionItems(receipt);
+    const arithmeticAction = Boolean(receipt.totalInferred || receipt.reconciliation?.needsAction);
+    const actionCount = actionItems.length + (arithmeticAction && !actionItems.some((item) => item.source === 'arithmetic') ? 1 : 0);
     const receiptOptions = [...state.receipts]
       .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
       .map((savedReceipt) => `<option value="${escapeHtml(savedReceipt.id)}" ${savedReceipt.id === receipt.id ? 'selected' : ''}>${escapeHtml(savedReceipt.merchant || 'Receipt')} · ${formatDateShort(savedReceipt.date || localISO())}</option>`)
       .join('');
     const finalizeHint = !calc.itemCount
       ? 'Add at least one item before finalizing.'
+      : actionCount
+        ? `${actionCount} detail${actionCount === 1 ? '' : 's'} need confirmation before finalizing.`
       : unassigned.length
         ? `${unassigned.length} item${unassigned.length === 1 ? '' : 's'} still need a basket.`
         : unconfirmed
@@ -1540,6 +1620,11 @@
               <span class="receipt-date">${formatDateShort(receipt.date || localISO())} · ${calc.itemCount} items</span>
               <div class="receipt-total"><strong>${formatCurrency(calc.receiptTotal)}</strong><span>total</span></div>
               <p class="receipt-sub-meta">${formatCurrency(calc.itemSubtotal)} items <strong>+ ${formatCurrency(calc.extras)}</strong> tax/fees</p>
+              ${receipt.reconciliation ? `<div class="receipt-reconciliation ${receiptNeedsAction(receipt) ? 'needs-action' : 'is-balanced'}">
+                ${icon(receiptNeedsAction(receipt) ? 'info' : 'check')}
+                <span><strong>${receiptNeedsAction(receipt) ? 'Action needed' : 'Arithmetic checked'}</strong>${escapeHtml(receipt.reconciliation.message || '')}</span>
+                ${receipt.totalInferred ? `<button class="button button-outline reconciliation-confirm" data-action="confirm-inferred-total">Use ${formatCurrency(calc.itemSubtotal)} total</button>` : ''}
+              </div>` : ''}
             </div>
           </section>
           <section class="receipt-stats-panel">
@@ -1567,7 +1652,7 @@
           </div>
           <div class="workspace-action-buttons">
             <button class="button button-outline" data-action="close-receipt">${icon('x')} Save &amp; close</button>
-            ${!finalized && !unassigned.length && unconfirmed ? `<button class="button button-outline" data-action="confirm-all-items">${icon('check')} Confirm all</button>` : ''}
+            ${!finalized && !unassigned.length && !actionCount && unconfirmed ? `<button class="button button-outline" data-action="confirm-all-items">${icon('check')} Confirm all</button>` : ''}
             ${finalized
               ? `<button class="button button-outline" data-action="reopen-receipt">${icon('receipt')} Reopen split</button>`
               : `<button class="button button-primary ${ready ? '' : 'button-not-ready'}" data-action="finalize-receipt" title="${escapeHtml(ready ? 'Finalize and accept the current assignments' : finalizeHint)}">${icon('check')} Finalize split</button>`}
@@ -1578,19 +1663,30 @@
   }
 
   function unassignedItemHTML(item) {
-    const meta = item.source === 'ocr'
-      ? `${escapeHtml(categoryLabel(item.category))} · scanned ${Number(item.confidence) || 90}%`
+    const recognitionLabel = item.recognitionMethod === 'household'
+      ? `household match ${Math.round((Number(item.matchScore) || 1) * 100)}%`
+      : item.recognitionMethod === 'starter'
+        ? `starter match ${Math.round((Number(item.matchScore) || 1) * 100)}%`
+        : item.recognitionMethod === 'barcode'
+          ? 'barcode verified'
+          : item.recognitionMethod === 'arithmetic'
+            ? 'price inferred from subtotal'
+            : `scanned ${Number(item.confidence) || 90}%`;
+    const photoLabel = itemHasVerifiedPhoto(item) ? 'exact photo' : 'photo pending';
+    const meta = item.source === 'ocr' || item.needsAction || item.recognitionMethod
+      ? `${escapeHtml(categoryLabel(item.category))} · ${escapeHtml(recognitionLabel)} · ${photoLabel}`
       : item.source === 'manual'
-        ? `${escapeHtml(categoryLabel(item.category))} · added by you`
-        : escapeHtml(categoryLabel(item.category));
+        ? `${escapeHtml(categoryLabel(item.category))} · added by you · ${photoLabel}`
+        : `${escapeHtml(categoryLabel(item.category))} · ${photoLabel}`;
     return `
-      <article class="item-card" draggable="true" data-drag-item="${escapeHtml(item.id)}" data-item-id="${escapeHtml(item.id)}">
+      <article class="item-card ${item.needsAction ? 'needs-action' : ''}" draggable="true" data-drag-item="${escapeHtml(item.id)}" data-item-id="${escapeHtml(item.id)}">
         <button class="item-thumb" data-action="open-item" data-item-id="${escapeHtml(item.id)}" aria-label="Edit ${escapeHtml(item.name)}">
           <img src="${escapeHtml(safeImageSrc(item.image, productImage(item.name)))}" alt="">
         </button>
         <div class="item-copy">
           <button class="item-name" data-action="open-item" data-item-id="${escapeHtml(item.id)}">${escapeHtml(item.name)}</button>
           <div class="item-meta"><span>${meta}</span></div>
+          ${item.needsAction ? `<button class="item-action-chip" data-action="open-item" data-item-id="${escapeHtml(item.id)}" title="${escapeHtml(item.reviewReason || 'Confirm this item')}">${icon('info')} Confirm name &amp; price</button>` : ''}
         </div>
         <span class="item-price">${formatCurrency(item.price)}</span>
         <div class="quick-assign">
@@ -1602,13 +1698,13 @@
 
   function basketItemHTML(item, basket) {
     return `
-      <article class="basket-item ${item.confirmed ? 'is-confirmed' : ''}" draggable="true" data-drag-item="${escapeHtml(item.id)}" data-item-id="${escapeHtml(item.id)}">
+      <article class="basket-item ${item.confirmed ? 'is-confirmed' : ''} ${item.needsAction ? 'needs-action' : ''}" draggable="true" data-drag-item="${escapeHtml(item.id)}" data-item-id="${escapeHtml(item.id)}">
         <button class="item-thumb" data-action="open-item" data-item-id="${escapeHtml(item.id)}" aria-label="Edit ${escapeHtml(item.name)}">
           <img src="${escapeHtml(safeImageSrc(item.image, productImage(item.name)))}" alt="">
         </button>
         <div class="item-copy">
           <button class="item-name" data-action="open-item" data-item-id="${escapeHtml(item.id)}">${escapeHtml(item.name)}</button>
-          <div class="item-meta"><span>${item.qty && Number(item.qty) !== 1 ? `${item.qty} × · ` : ''}${escapeHtml(categoryLabel(item.category))}</span></div>
+          <div class="item-meta"><span>${item.qty && Number(item.qty) !== 1 ? `${item.qty} × · ` : ''}${escapeHtml(categoryLabel(item.category))}${item.needsAction ? ' · action needed' : ''} · ${itemHasVerifiedPhoto(item) ? 'exact photo' : 'photo pending'}</span></div>
         </div>
         <div class="basket-item-controls">
           <span class="item-price">${formatCurrency(item.price)}</span>
@@ -1746,7 +1842,6 @@
         <span class="calendar-event ${event.className}" style="color:${eventColor};background:${eventColor}18;box-shadow:inset 0 0 0 1px ${eventColor}2e"><i class="event-dot"></i>${formatCurrency(event.amount)}</span>
       `;
       }).join('');
-      const eventCount = receipts.length + charges.length;
       const detailParts = [];
       if (receipts.length) detailParts.push(`${receipts.length} receipt${receipts.length === 1 ? '' : 's'}`);
       if (charges.length) detailParts.push(`${charges.length} recurring`);
@@ -1919,13 +2014,18 @@
   function getProductHistoryGroups() {
     const groups = new Map();
     state.receipts.forEach((receipt, receiptIndex) => {
+      if (receipt.status !== 'complete' || receipt.reconciliation?.needsAction) return;
       (receipt.items || []).forEach((item) => {
         const key = normalizeProductKey(item.name);
-        if (!key || !Number(item.price)) return;
+        if (!key || !Number(item.price) || !item.confirmed || item.needsAction) return;
+        const quantity = Math.max(0.01, Number(item.qty) || 1);
+        const unitPrice = Math.round((Number(item.price) / quantity + Number.EPSILON) * 10000) / 10000;
         if (!groups.has(key)) groups.set(key, { name: item.name, purchases: [] });
         groups.get(key).purchases.push({
           date: receipt.date || localISO(),
-          price: Number(item.price),
+          price: unitPrice,
+          linePrice: Number(item.price),
+          quantity,
           merchant: receipt.merchant || 'Receipt',
           receiptId: receipt.id,
           receiptIndex
@@ -1989,7 +2089,7 @@
           const verb = event.change > 0 ? 'increased' : 'dropped';
           return `<div class="price-drift-notice ${direction}">
             <span class="price-drift-arrow">${event.change > 0 ? '↑' : '↓'}</span>
-            <div><strong>${escapeHtml(event.name)} ${verb} ${formatCurrency(Math.abs(event.change))}</strong><span>${formatCurrency(event.previous.price)} → ${formatCurrency(event.current.price)} · ${event.percent > 0 ? '+' : ''}${event.percent.toFixed(1)}% · ${formatDateShort(event.current.date)} · ${escapeHtml(event.current.merchant)}</span></div>
+            <div><strong>${escapeHtml(event.name)} unit price ${verb} ${formatCurrency(Math.abs(event.change))}</strong><span>${formatCurrency(event.previous.price)} → ${formatCurrency(event.current.price)} per unit · ${event.percent > 0 ? '+' : ''}${event.percent.toFixed(1)}% · ${formatDateShort(event.current.date)} · ${escapeHtml(event.current.merchant)}</span></div>
           </div>`;
         }).join('')}
       </div>
@@ -1997,7 +2097,7 @@
     container.innerHTML = DOMPurify.sanitize(`
       ${driftNotices}
       <div class="price-watch-table">
-        <div class="price-watch-head"><span>Item</span><span>Times</span><span>First</span><span>Latest</span><span>Price change</span><span>Trend</span></div>
+        <div class="price-watch-head"><span>Item</span><span>Times</span><span>First unit</span><span>Latest unit</span><span>Unit-price change</span><span>Trend</span></div>
         ${recurringItems.slice(0, 100).map((item) => {
           const points = item.purchases.map((purchase, index) => {
             const min = Math.min(...item.purchases.map((entry) => entry.price));
@@ -2130,6 +2230,13 @@
     const item = receipt?.items.find((entry) => entry.id === itemId);
     if (!item) return;
     item.confirmed = !item.confirmed;
+    if (item.confirmed) {
+      item.needsAction = false;
+      item.reviewReason = '';
+      item.recognitionMethod = item.recognitionMethod === 'barcode' ? 'barcode' : 'user-confirmed';
+      rememberProduct(receipt, item);
+      refreshReceiptReconciliation(receipt);
+    }
     if (receipt.status === 'complete') receipt.status = 'review';
     persistState();
     renderAll();
@@ -2143,7 +2250,14 @@
       toast('Assign every item to a basket before confirming all.', 'error');
       return;
     }
-    receipt.items.forEach((item) => { item.confirmed = true; });
+    if (receiptNeedsAction(receipt)) {
+      toast('Confirm the highlighted names, prices, and receipt arithmetic first.', 'error');
+      return;
+    }
+    receipt.items.forEach((item) => {
+      item.confirmed = true;
+      rememberProduct(receipt, item);
+    });
     persistState();
     renderAll();
     toast('All items confirmed. The receipt is ready to finalize.', 'success');
@@ -2161,8 +2275,18 @@
       toast(`${calc.unassigned.length} item${calc.unassigned.length === 1 ? '' : 's'} still need a basket before this receipt can be finalized.`, 'error');
       return;
     }
+    if (receiptNeedsAction(receipt)) {
+      const actionItems = receiptActionItems(receipt).length;
+      toast(actionItems
+        ? `${actionItems} highlighted item${actionItems === 1 ? '' : 's'} still need name or price confirmation.`
+        : 'Confirm the receipt total and arithmetic before finalizing.', 'error');
+      return;
+    }
     const autoConfirmed = Math.max(0, calc.itemCount - calc.confirmedCount);
-    receipt.items.forEach((item) => { item.confirmed = true; });
+    receipt.items.forEach((item) => {
+      item.confirmed = true;
+      rememberProduct(receipt, item);
+    });
     receipt.status = 'complete';
     persistState();
     renderAll();
@@ -2424,8 +2548,12 @@
   }
 
   function saveReminderSchedule(person, email, day, markPrepared = false) {
+    state.contactEmails = { ...(state.contactEmails || {}), [person]: email };
+    const member = state.members.find((entry) => entry.id === person);
+    if (member && member.role !== 'house') member.email = email;
     const existing = reminderScheduleFor(person);
     const schedule = {
+      ...(existing || {}),
       id: existing?.id || reminderScheduleId || uid('reminder'),
       personId: person,
       email,
@@ -2472,7 +2600,6 @@
     if (member) member.email = email;
     const repeatMonthly = Boolean($('#reminder-repeat-monthly')?.checked);
     const reminderDay = Number($('#reminder-day-input')?.value) || Math.min(28, parseLocalDate(localISO()).getDate());
-    const existing = reminderScheduleFor(person);
     let schedule = null;
     if (repeatMonthly) {
       schedule = saveReminderSchedule(person, email, reminderDay, reminderMode === 'monthly');
@@ -2482,25 +2609,28 @@
       renderMonthlyReminders();
     }
     if (!emailSenderConfigured()) {
-      toast('Connect an email sender to send directly instead of opening your email app.', 'error');
+      toast('Connect Gmail once to send directly and automatically.', 'error');
       openEmailSettings();
       return;
     }
     try {
+      await flushSharedStateForEmail();
       await sendEmailThroughProvider(email, basketLabel(person), subject, message);
-      if (schedule) {
-        schedule.lastSentMonth = monthStartISO();
-        schedule.lastSentAt = new Date().toISOString();
-        schedule.lastSendError = '';
+      const savedSchedule = schedule ? reminderScheduleFor(person) : null;
+      if (savedSchedule) {
+        savedSchedule.lastSentMonth = monthStartISO();
+        savedSchedule.lastSentAt = new Date().toISOString();
+        savedSchedule.lastSendError = '';
         persistState();
       }
       renderMonthlyReminders();
       closeReminder();
       toast(`Email sent directly to ${basketLabel(person)}.`, 'success');
     } catch (error) {
-      const messageText = error?.text || error?.message || 'Email delivery failed.';
-      if (schedule) {
-        schedule.lastSendError = messageText;
+      const messageText = error?.message || 'Email delivery failed.';
+      const savedSchedule = schedule ? reminderScheduleFor(person) : null;
+      if (savedSchedule) {
+        savedSchedule.lastSendError = messageText;
         persistState();
       }
       toast(`Email could not be sent: ${messageText}`, 'error');
@@ -2552,14 +2682,14 @@
     editingItemId = itemId;
     const existing = itemId ? receipt.items.find((item) => item.id === itemId) : null;
     itemDraft = existing
-      ? { ...existing, image: existing.image || productImage(existing.name) }
+      ? { ...existing, image: existing.image || PRODUCT_PLACEHOLDER_IMAGE }
       : {
           id: uid('item'),
           name: '',
           price: 0,
           qty: 1,
           category: 'other',
-          image: PRODUCT_IMAGES.other,
+          image: PRODUCT_PLACEHOLDER_IMAGE,
           assignedTo: '',
           confirmed: false,
           confidence: null,
@@ -2570,6 +2700,8 @@
     $('#item-name-input').value = itemDraft.name || '';
     $('#item-qty-input').value = itemDraft.qty || 1;
     $('#item-price-input').value = Number(itemDraft.price || 0).toFixed(2);
+    $('#item-barcode-input').value = itemDraft.barcode || '';
+    $('#barcode-lookup-status').textContent = itemDraft.barcode ? 'Barcode saved with this product.' : '';
     $('#item-basket-input').value = itemDraft.assignedTo || '';
     $('#item-photo-preview').src = safeImageSrc(itemDraft.image, productImage(itemDraft.name));
     const modal = $('#item-modal');
@@ -2583,6 +2715,7 @@
     const name = $('#item-name-input').value.trim();
     const price = Number($('#item-price-input').value);
     const qty = Number($('#item-qty-input').value) || 1;
+    const barcode = $('#item-barcode-input').value.trim();
     if (!name) {
       $('#item-name-input').focus();
       toast('Give this item a name first.', 'error');
@@ -2593,16 +2726,26 @@
       toast('Enter a valid line price.', 'error');
       return;
     }
+    if (barcode && !/^\d{8,14}$/.test(barcode)) {
+      $('#item-barcode-input').focus();
+      toast('A barcode must contain 8–14 digits.', 'error');
+      return;
+    }
 
     const updated = {
       ...itemDraft,
       name,
       price: roundMoney(price),
       qty,
+      barcode,
       category: itemDraft.category === 'other' ? findCategory(name) : itemDraft.category,
-      image: itemDraft.image || productImage(name),
+      image: itemDraft.image || PRODUCT_PLACEHOLDER_IMAGE,
       assignedTo: $('#item-basket-input').value || '',
-      confirmed: itemDraft.confirmed || false
+      confirmed: itemDraft.confirmed || false,
+      needsAction: false,
+      reviewReason: '',
+      recognitionMethod: itemDraft.barcode ? 'barcode' : 'user-confirmed',
+      inferredPrice: false
     };
 
     const wasEditingItem = Boolean(editingItemId);
@@ -2612,6 +2755,8 @@
     } else {
       receipt.items.push(updated);
     }
+    rememberProduct(receipt, updated);
+    refreshReceiptReconciliation(receipt);
     if (receipt.status === 'complete') receipt.status = 'review';
     persistState();
     closeItemEditor();
@@ -2627,6 +2772,65 @@
     itemDraft = null;
   }
 
+  async function fetchBarcodeProduct(barcode) {
+    const response = await fetch(`/api/products/${encodeURIComponent(barcode)}`, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' }
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.error || 'Product lookup failed.');
+    return payload;
+  }
+
+  function applyCatalogProductToItem(item, product) {
+    const brand = String(product.brand || '').trim();
+    const productName = String(product.productName || '').trim();
+    const canonicalName = brand && !productName.toLowerCase().includes(brand.toLowerCase())
+      ? `${brand} ${productName}`
+      : productName;
+    item.name = canonicalName || item.name;
+    item.category = product.category || item.category;
+    item.image = product.image || item.image;
+    item.barcode = product.barcode || item.barcode;
+    item.needsAction = false;
+    item.reviewReason = '';
+    item.recognitionMethod = 'barcode';
+    item.matchScore = 1;
+  }
+
+  async function lookupBarcodeProduct() {
+    if (!itemDraft) return;
+    const input = $('#item-barcode-input');
+    const status = $('#barcode-lookup-status');
+    const button = $('#item-barcode-lookup');
+    const barcode = input.value.trim();
+    if (!/^\d{8,14}$/.test(barcode)) {
+      input.focus();
+      toast('Enter the 8–14 digit barcode printed on the package.', 'error');
+      return;
+    }
+    button.disabled = true;
+    status.textContent = 'Checking the product catalog…';
+    try {
+      const product = await fetchBarcodeProduct(barcode);
+      if (!product.found) {
+        status.textContent = 'Not in the public catalog yet. Your confirmed name will still be saved to the household library.';
+        return;
+      }
+      itemDraft.barcode = barcode;
+      applyCatalogProductToItem(itemDraft, product);
+      $('#item-name-input').value = itemDraft.name;
+      $('#item-photo-preview').src = safeImageSrc(itemDraft.image, productImage(itemDraft.name));
+      status.textContent = `${product.source || 'Catalog'} match found${product.quantity ? ` · ${product.quantity}` : ''}. Save to teach Bill Basket.`;
+    } catch (error) {
+      status.textContent = error.message || 'Product lookup failed.';
+      toast(status.textContent, 'error');
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   function deleteEditingItem() {
     if (!editingItemId) {
       closeItemEditor();
@@ -2638,6 +2842,7 @@
     if (!item) return;
     if (!window.confirm(`Remove “${item.name}” from this receipt?`)) return;
     receipt.items = receipt.items.filter((entry) => entry.id !== editingItemId);
+    refreshReceiptReconciliation(receipt);
     if (receipt.status === 'complete') receipt.status = 'review';
     persistState();
     closeItemEditor();
@@ -3044,6 +3249,37 @@
     return matches;
   }
 
+  function debugOcrText(label, text) {
+    const params = new URLSearchParams(window.location.search);
+    if (!/^(localhost|127\.0\.0\.1)$/.test(window.location.hostname) || !['1', 'full'].includes(params.get('ocr_debug'))) return;
+    let output = $('#ocr-debug-output');
+    if (!output) {
+      output = document.createElement('pre');
+      output.id = 'ocr-debug-output';
+      output.style.cssText = 'position:relative;z-index:20;max-height:320px;overflow:auto;margin:16px;padding:12px;background:#111;color:#f8f8f2;font:12px/1.45 monospace;white-space:pre-wrap';
+      appMain.prepend(output);
+    }
+    const lines = String(text || '')
+      .split(/\r?\n/)
+      .map((line) => line.replace(/\b\d{8,}\b/g, '[redacted-number]').trim());
+    const usefulLines = params.get('ocr_debug') === 'full'
+      ? lines.filter(Boolean)
+      : lines.filter((line) => priceMatches(line).length || /sprouts|trader|whole\s+foods|grocery|dairy|beans|chick|oat|total|balance|due/i.test(line));
+    output.textContent += `\n[${label}]\n${usefulLines.join('\n')}\n`;
+  }
+
+  function debugParsedReceipt(label, parsed) {
+    const params = new URLSearchParams(window.location.search);
+    if (!/^(localhost|127\.0\.0\.1)$/.test(window.location.hostname) || !['1', 'full'].includes(params.get('ocr_debug'))) return;
+    let output = $('#ocr-debug-output');
+    if (!output) return;
+    const itemSum = (parsed?.items || []).reduce((sum, item) => sum + Number(item.price || 0), 0);
+    output.textContent += `[${label} parsed] merchant=${parsed?.merchant || ''} total=${Number(parsed?.total || 0).toFixed(2)} itemSum=${itemSum.toFixed(2)} items=${parsed?.items?.length || 0} prices=${parsed?.monetaryAmountCount || 0} largest=${Number(parsed?.largestAmount || 0).toFixed(2)} source=${parsed?.totalSource || 'none'}\n`;
+    if (params.get('ocr_debug') === 'full') {
+      output.textContent += `${(parsed?.items || []).map((item) => `${item.name}=${Number(item.price || 0).toFixed(2)}`).join(' | ')}\n`;
+    }
+  }
+
   function validReceiptDate(year, month, day) {
     if (year < 1990 || year > new Date().getFullYear() + 1 || month < 1 || month > 12 || day < 1 || day > 31) return false;
     const candidate = new Date(Date.UTC(year, month - 1, day));
@@ -3052,6 +3288,12 @@
 
   function parseReceiptDate(fullText) {
     const candidates = [];
+    const monthNumbers = {
+      january: 1, february: 2, march: 3, april: 4, may: 5, june: 6,
+      july: 7, august: 8, september: 9, october: 10, november: 11, december: 12,
+      jan: 1, feb: 2, mar: 3, apr: 4, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12
+    };
+    const monthWord = '(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)';
     const yearFirst = /\b(20\d{2})[\/.-](\d{1,2})[\/.-](\d{1,2})\b/g;
     let match;
     while ((match = yearFirst.exec(fullText)) !== null) {
@@ -3073,6 +3315,22 @@
       const month = preferDayFirst ? second : first;
       const day = preferDayFirst ? first : second;
       if (validReceiptDate(year, month, day)) candidates.push({ year, month, day, score: first > 12 || second > 12 ? 2 : 1 });
+    }
+
+    const dayMonthWord = new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?[\\s,.-]+${monthWord}[\\s,.-]+(20\\d{2})\\b`, 'gi');
+    while ((match = dayMonthWord.exec(fullText)) !== null) {
+      const day = Number(match[1]);
+      const month = monthNumbers[String(match[2]).toLowerCase()];
+      const year = Number(match[3]);
+      if (validReceiptDate(year, month, day)) candidates.push({ year, month, day, score: 3 });
+    }
+
+    const monthWordFirst = new RegExp(`\\b${monthWord}[\\s.]+(\\d{1,2})(?:st|nd|rd|th)?[,]?[\\s]+(20\\d{2})\\b`, 'gi');
+    while ((match = monthWordFirst.exec(fullText)) !== null) {
+      const month = monthNumbers[String(match[1]).toLowerCase()];
+      const day = Number(match[2]);
+      const year = Number(match[3]);
+      if (validReceiptDate(year, month, day)) candidates.push({ year, month, day, score: 3 });
     }
 
     const best = candidates.sort((left, right) => right.score - left.score)[0];
@@ -3109,16 +3367,68 @@
     if (!items.length) return 0;
     const subtotal = items.reduce((sum, item) => sum + Number(item.price || 0), 0);
     const total = Number(parsed?.total) || 0;
+    const catalog = parsedReceiptCatalogEvidence(parsed);
     const ratio = total ? subtotal / total : 1;
-    const coverage = Math.min(1, ratio);
-    const overagePenalty = total && ratio > 1.2 ? (ratio - 1.2) * 24 : 0;
-    return items.length * 12 + coverage * 30 + (total ? 6 : 0) - overagePenalty;
+    const balance = total ? Math.max(0, 1 - Math.abs(1 - ratio)) : 1;
+    const overagePenalty = total && ratio > 1.1 ? (ratio - 1.1) * 50 : 0;
+    const suspiciousPenalty = items.filter((item) => ReceiptIntelligence.nameNeedsAction(item.name)).length * 12;
+    const noTotalPenalty = total ? 0 : 25;
+    const amountCount = Math.max(0, Number(parsed?.monetaryAmountCount) || 0);
+    const largestAmount = Math.max(0, Number(parsed?.largestAmount) || 0);
+    const sparsePenalty = catalog.strong
+      ? 0
+      : amountCount >= 6 && items.length < 2
+        ? 48
+        : amountCount >= 10 && items.length < 3
+          ? 22
+          : 0;
+    const implausibleTotalPenalty = !catalog.strong && total && largestAmount > total * 1.35 + 0.02 ? 45 : 0;
+    const catalogBonus = catalog.matchedCount * 18 + (catalog.strong ? 12 : 0);
+    const unmatchedStorePenalty = catalog.store ? catalog.unmatchedCount * 18 : 0;
+    return items.length * 10 + balance * 40 + (total ? 6 : 0)
+      + catalogBonus
+      - overagePenalty - suspiciousPenalty - noTotalPenalty - sparsePenalty - implausibleTotalPenalty - unmatchedStorePenalty;
+  }
+
+  function parsedReceiptCatalogEvidence(parsed) {
+    const items = Array.isArray(parsed?.items) ? parsed.items : [];
+    const total = Math.max(0, Number(parsed?.total) || 0);
+    const printedSubtotal = Math.max(0, Number(parsed?.subtotal) || 0);
+    const tax = Math.max(0, Number(parsed?.tax) || 0);
+    const itemTotal = items.reduce((sum, item) => sum + Number(item.price || 0), 0);
+    const store = ReceiptIntelligence.identifyStore(parsed?.merchant || '', parsed?.rawText || '');
+    const matchedCount = items.filter((item) => ReceiptIntelligence.matchProduct(
+      item.rawName || item.name,
+      parsed?.merchant || '',
+      state.productLibrary || []
+    )).length;
+    const targetSubtotal = printedSubtotal || (tax && total > tax ? total - tax : total);
+    const arithmeticExact = Boolean(total)
+      && Math.abs(itemTotal - targetSubtotal) <= 0.02;
+    return {
+      store,
+      matchedCount,
+      unmatchedCount: Math.max(0, items.length - matchedCount),
+      strong: Boolean(store && items.length && matchedCount === items.length && arithmeticExact)
+    };
   }
 
   function parsedReceiptCoverage(parsed) {
     const subtotal = (Array.isArray(parsed?.items) ? parsed.items : [])
       .reduce((sum, item) => sum + Number(item.price || 0), 0);
     return parsed?.total ? subtotal / Number(parsed.total) : (parsed?.items?.length ? 1 : 0);
+  }
+
+  function parsedReceiptStructureNeedsReview(parsed) {
+    const items = Array.isArray(parsed?.items) ? parsed.items : [];
+    if (parsedReceiptCatalogEvidence(parsed).strong) return false;
+    const amountCount = Math.max(0, Number(parsed?.monetaryAmountCount) || 0);
+    const total = Math.max(0, Number(parsed?.total) || 0);
+    const largestAmount = Math.max(0, Number(parsed?.largestAmount) || 0);
+    const minimumItems = amountCount >= 10 ? 3 : amountCount >= 6 ? 2 : 1;
+    return (amountCount >= 4 && items.length < minimumItems)
+      || (!total && amountCount > 2)
+      || (total > 0 && largestAmount > total * 1.35 + 0.02);
   }
 
   function parseReceiptText(text, data = {}) {
@@ -3131,9 +3441,11 @@
 
     let merchant = '';
     const knownMerchants = [
-      { pattern: /\bSPROUTS\b/i, name: 'Sprouts Farmers Market' },
+      { pattern: /\b(?:S)?PROUTS\b/i, name: 'Sprouts Farmers Market' },
       { pattern: /\bTRADER\s*JOE'?S\b/i, name: "Trader Joe's" },
+      { pattern: /^\s*TRAD(?:ER|EK)(?:\s+JOE'?S?)?\s*$/im, name: "Trader Joe's" },
       { pattern: /\bWHOLE\s*FOODS\b/i, name: 'Whole Foods Market' },
+      { pattern: /\bGROCERY\s*OUTLET\b|\bBARGAIN\s*MARKET\b/i, name: 'Grocery Outlet' },
       { pattern: /\bTARGET\b/i, name: 'Target' },
       { pattern: /\bCOSTCO\b/i, name: 'Costco' },
       { pattern: /\bSAFEWAY\b/i, name: 'Safeway' },
@@ -3159,16 +3471,57 @@
     merchant = merchant ? normalizeTitleCase(merchant) : 'Scanned receipt';
 
     const date = parseReceiptDate(fullText);
-    const totalPattern = /\b(grand\s+[tliyf]otal|[tliyf]otal|amount\s+due|balance\s+due|summe|gesamt|zu\s+zahlen|endbetrag|totaal|te\s+betalen|montant|totale|suma|importe)\b/i;
-    const excludedTotalPattern = /\b(subtotal|sub-total|[tliyf]otal\s+savings?|[tliyf]otal\s+discount|tax\s+[tliyf]otal)\b/i;
+    const standaloneAmount = (line) => {
+      const amounts = priceMatches(line);
+      if (amounts.length !== 1) return 0;
+      const entry = amounts[0];
+      const remainder = `${line.slice(0, entry.index)} ${line.slice(entry.index + entry.length)}`
+        .replace(/[$€£()\s:=-]/g, '');
+      return remainder ? 0 : entry.amount;
+    };
+    const labeledAmount = (pattern) => {
+      let amount = 0;
+      for (let index = 0; index < lines.length; index += 1) {
+        if (!pattern.test(lines[index])) continue;
+        const inlineAmounts = priceMatches(lines[index]);
+        if (inlineAmounts.length) {
+          amount = inlineAmounts.at(-1).amount;
+          continue;
+        }
+        for (let offset = 1; offset <= 2; offset += 1) {
+          const nextLine = lines[index + offset] || '';
+          if (!nextLine || /%/.test(nextLine)) continue;
+          const companionAmount = standaloneAmount(nextLine);
+          if (companionAmount) {
+            amount = companionAmount;
+            break;
+          }
+          if (/[a-z]/i.test(nextLine)) break;
+        }
+      }
+      return roundMoney(amount);
+    };
+    const subtotal = labeledAmount(/\b(subtota[l1i]|sub\s+total|sub-total|net\s*sales?|merchandise\s+total|item\s+total)\b/i);
+    const tax = labeledAmount(/\b(sales\s+tax|tax|vat|gst|mwst)\b/i);
+    const totalPattern = /\b(grand\s+[tliyf]otal|[tliyf]otal|amount\s+due|balance\s+(?:due|to\s+pay)|(?:ba|e[.]?)?lance\s+due|summe|gesamt|zu\s+zahlen|endbetrag|totaal|te\s+betalen|montant|totale|suma|importe)\b/i;
+    const excludedTotalPattern = /\b(subtota[l1i]|sub\s+total|sub-total|net\s*sales?|[tliyf]otal\s+savings?|[tliyf]otal\s+discount|[tliyf]otal\s+bottle\s+deposit|tax\s+[tliyf]otal)\b/i;
+    const monetaryAmounts = lines
+      .filter((line) => !/%/.test(line) && !/\b\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4}\b/.test(line))
+      .flatMap((line) => priceMatches(line).map((entry) => entry.amount));
+    const monetaryAmountCount = monetaryAmounts.length;
+    const largestAmount = monetaryAmounts.length ? Math.max(...monetaryAmounts) : 0;
     let total = 0;
+    let totalSource = '';
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index];
       if (!totalPattern.test(line) || excludedTotalPattern.test(line) || /\b(tax|vat|gst|mwst)\b/i.test(line)) continue;
       const amounts = priceMatches(line);
       const nextAmounts = priceMatches(lines[index + 1] || '');
       const amount = amounts.at(-1)?.amount || nextAmounts[0]?.amount;
-      if (amount) total = amount;
+      if (amount) {
+        total = amount;
+        totalSource = 'label';
+      }
     }
     if (!total && /\b(cash|change|payment|paid|visa|mastercard|debit|credit|f?['’]?ay)\b/i.test(fullText)) {
       const amountFrequency = new Map();
@@ -3182,14 +3535,13 @@
       const repeatedAmount = [...amountFrequency.entries()]
         .filter(([, count]) => count >= 2)
         .sort((left, right) => right[1] - left[1] || Number(right[0]) - Number(left[0]))[0];
-      if (repeatedAmount) total = Number(repeatedAmount[0]);
+      if (repeatedAmount) {
+        total = Number(repeatedAmount[0]);
+        totalSource = 'repeated';
+      }
     }
 
-    const categoryHeader = /^(GROCERY|DAIRY|PRODUCE|BAKERY|MEAT|SEAFOOD|FROZEN|PANTRY|HOUSEHOLD|HEALTH|SNACKS?)\s*:?$/i;
-    const itemSkipPattern = /\b(subtotal|sub-total|grand\s+[tliyf]otal|[tliyf]otal|summe|gesamt|zu\s+zahlen|endbetrag|totaal|te\s+betalen|montant|totale|suma|importe|tax|vat|mwst|visa|mastercard|amex|discover|cash|change|balance|amount\s+due|credit|debit|savings|discount|member|items?\s+sold|approval|auth|phone|telephone|store\s*#|transaction|thank you|pin|ref#?|reference|issuer|purchase|card|seq|tid|mid|aid|tvr|tsi|arc|iad)\b/i;
-    const nonItemPattern = /\b(cashier|operator|register|terminal|merchant\s*id|invoice|receipt|customer\s+copy|address|street|avenue|road|highway|tel|www\.|\.com|date|time)\b/i;
     const items = [];
-    const seen = new Set();
     const addItem = (name, price, quantity = 1) => {
       let cleaned = cleanOcrName(name)
         .replace(/^\d{4,}\s+/, '')
@@ -3198,14 +3550,16 @@
         .replace(/\s{2,}/g, ' ')
         .trim();
       if (/^(price|amount|charge|paid)$/i.test(cleaned)) cleaned = inferReceiptChargeName(fullText);
-      if (cleaned.length < 2 || cleaned.length > 90 || /^\d[\d\s.,-]*$/.test(cleaned) || itemSkipPattern.test(cleaned)) return;
+      if (cleaned.length < 2 || cleaned.length > 90 || /^\d[\d\s.,-]*$/.test(cleaned)) return;
+      const rawName = cleaned;
       const normalizedName = normalizeTitleCase(cleaned);
-      const key = `${normalizedName}|${price}`;
-      if (seen.has(key) || items.length >= 500) return;
-      seen.add(key);
+      const barcode = rawName.match(/\b\d{8,14}\b/)?.[0] || '';
+      if (items.length >= 500) return;
       items.push({
         id: uid('item'),
         name: normalizedName,
+        rawName,
+        barcode,
         price: roundMoney(price),
         qty: Math.max(0.01, Number(quantity) || 1),
         category: findCategory(normalizedName),
@@ -3217,84 +3571,32 @@
       });
     };
 
-    let pendingName = '';
-    let sawPricedItem = false;
-    let reachedPaymentSection = false;
-    for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index];
-      const cleaned = cleanOcrName(line);
-      if (categoryHeader.test(cleaned)) {
-        pendingName = '';
-        continue;
-      }
-      if (totalPattern.test(cleaned) || /^\s*(?:CREDIT|DEBIT|CASH|PAYMENT|APPROVED|VISA|MASTERCARD|AMEX|QTY|QUANTITY|UNIT\s+PRICE)\b/i.test(cleaned) || /^\s*F?['’]?AY\b/i.test(cleaned)) {
-        pendingName = '';
-        if (sawPricedItem) reachedPaymentSection = true;
-        continue;
-      }
-      if (reachedPaymentSection || itemSkipPattern.test(cleaned) || nonItemPattern.test(cleaned) || /\b\d{1,2}:\d{2}\b/.test(cleaned) || /\b\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4}\b/.test(cleaned)) continue;
-
-      const amounts = priceMatches(line);
-      if (amounts.length) {
-        const lastAmount = amounts.at(-1);
-        let name = cleanOcrName(line.slice(0, lastAmount.index))
-          .replace(/(?:\s+(?:USD|EUR|GBP)?\s*[$€£]?\s*\d{1,5}[.,]\d{2})+\s*$/gi, '')
-          .trim();
-        let quantity = 1;
-        let linePrice = lastAmount.amount;
-        const quantityMatch = name.match(/^(\d{1,2}(?:[.,]\d+)?)\s*[xX]\s*(.+)$/);
-        if (quantityMatch) {
-          quantity = Number(quantityMatch[1].replace(',', '.')) || 1;
-          name = quantityMatch[2];
-        } else if (/^\d{1,2}\s+[A-Za-z]/.test(name) && amounts.length > 1) {
-          const leadingQuantity = name.match(/^(\d{1,2})\s+(.+)$/);
-          if (leadingQuantity) {
-            quantity = Number(leadingQuantity[1]) || 1;
-            name = leadingQuantity[2];
-          }
-        } else {
-          const trailingQuantity = name.match(/^(.+?[A-Za-z])\s+(\d{1,2})$/);
-          if (trailingQuantity) {
-            const candidateQuantity = Number(trailingQuantity[2]) || 1;
-            if (candidateQuantity > 1 && total && Math.abs(lastAmount.amount * candidateQuantity - total) <= 0.02) {
-              quantity = candidateQuantity;
-              name = trailingQuantity[1];
-              linePrice = total;
-            }
-          }
-        }
-        if ((!name || /^[$€£\d.,\s@xX-]+$/.test(name)) && pendingName) name = pendingName;
-        if (quantity === 1) {
-          const pendingQuantity = name.match(/^(.+?[A-Za-z])\s+(\d{1,2})$/);
-          if (pendingQuantity) {
-            const candidateQuantity = Number(pendingQuantity[2]) || 1;
-            if (candidateQuantity > 1 && total && Math.abs(linePrice * candidateQuantity - total) <= 0.02) {
-              quantity = candidateQuantity;
-              name = pendingQuantity[1];
-              linePrice = total;
-            }
-          }
-        }
-        if (name) {
-          addItem(name, linePrice, quantity);
-          sawPricedItem = true;
-        }
-        pendingName = '';
-        continue;
-      }
-
-      if (/[a-z]/i.test(cleaned) && cleaned.length >= 3 && cleaned.length <= 90 && !/^\W+$/.test(cleaned)) {
-        pendingName = cleaned;
-      }
-    }
+    const parsedLineItems = ReceiptIntelligence.parseOcrLineItems(fullText, {
+      total,
+      confidence: overallConfidence,
+      dedupeRepeatedLines: Boolean(data.dedupeRepeatedLines)
+    });
+    parsedLineItems.items.forEach((item) => addItem(item.rawName, item.price, item.qty));
+    const unpricedCandidates = parsedLineItems.unpricedCandidates;
 
     if (!total) {
       const serviceName = inferReceiptChargeName(fullText);
       const explicitChargeLine = lines.find((line) => /\b(price|amount|charge|paid|pre-?pay|sale)\b/i.test(line) && priceMatches(line).length);
       if (serviceName !== 'Receipt charge' || explicitChargeLine) {
         const amounts = lines.flatMap((line) => priceMatches(line).map((entry) => entry.amount));
-        if (amounts.length) total = Math.max(...amounts);
+        if (amounts.length) {
+          total = Math.max(...amounts);
+          totalSource = 'service-amount';
+        }
       }
+    }
+
+    if (total && items.length > 1) {
+      const filtered = items.filter((item) => !(
+        Math.abs(item.price - total) <= 0.02
+        && ReceiptIntelligence.nameNeedsAction(item.name)
+      ));
+      if (filtered.length) items.splice(0, items.length, ...filtered);
     }
 
     const parsedSubtotal = roundMoney(items.reduce((sum, item) => sum + item.price, 0));
@@ -3310,12 +3612,23 @@
       }
     }
 
-    if (!items.length && total) addItem(inferReceiptChargeName(fullText), total);
+    if (!items.length && total) {
+      const serviceName = inferReceiptChargeName(fullText);
+      const groceryReceipt = /\b(sprouts|trader\s*joe'?s?|whole\s*foods?|grocery\s*outlet|safeway|costco|market|grocery)\b/i.test(fullText);
+      if (serviceName !== 'Receipt charge' || !groceryReceipt) addItem(serviceName, total);
+    }
 
     return {
       merchant,
       date,
       total: roundMoney(total),
+      subtotal,
+      tax,
+      totalSource,
+      monetaryAmountCount,
+      largestAmount: roundMoney(largestAmount),
+      rawText: fullText,
+      unpricedCandidates: [...new Set(unpricedCandidates)].slice(0, 20),
       items
     };
   }
@@ -3363,27 +3676,157 @@
     const confidence = items.length
       ? items.reduce((sum, item) => sum + Number(item.score || 0), 0) / items.length * 100
       : 0;
+    debugOcrText('PaddleOCR', text);
     return { text, confidence };
   }
 
+  function applyAdaptiveThreshold(canvas) {
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
+    const pixels = imageData.data;
+    const width = canvas.width;
+    const height = canvas.height;
+    const stride = width + 1;
+    const integral = new Uint32Array((width + 1) * (height + 1));
+    for (let y = 1; y <= height; y += 1) {
+      let rowSum = 0;
+      for (let x = 1; x <= width; x += 1) {
+        const pixelIndex = ((y - 1) * width + (x - 1)) * 4;
+        const gray = Math.round(0.299 * pixels[pixelIndex] + 0.587 * pixels[pixelIndex + 1] + 0.114 * pixels[pixelIndex + 2]);
+        rowSum += gray;
+        integral[y * stride + x] = integral[(y - 1) * stride + x] + rowSum;
+        pixels[pixelIndex + 3] = gray;
+      }
+    }
+    const radius = Math.max(10, Math.round(width / 70));
+    for (let y = 0; y < height; y += 1) {
+      const top = Math.max(0, y - radius);
+      const bottom = Math.min(height - 1, y + radius);
+      for (let x = 0; x < width; x += 1) {
+        const left = Math.max(0, x - radius);
+        const right = Math.min(width - 1, x + radius);
+        const area = (right - left + 1) * (bottom - top + 1);
+        const sum = integral[(bottom + 1) * stride + right + 1]
+          - integral[top * stride + right + 1]
+          - integral[(bottom + 1) * stride + left]
+          + integral[top * stride + left];
+        const localMean = sum / area;
+        const pixelIndex = (y * width + x) * 4;
+        const gray = pixels[pixelIndex + 3];
+        const value = gray < localMean - 16 ? 0 : 255;
+        pixels[pixelIndex] = value;
+        pixels[pixelIndex + 1] = value;
+        pixels[pixelIndex + 2] = value;
+        pixels[pixelIndex + 3] = 255;
+      }
+    }
+    context.putImageData(imageData, 0, 0);
+  }
+
+  async function receiptOcrTiles(imageUrl, adaptive = false) {
+    const image = await loadImageElement(imageUrl);
+    if (image.naturalHeight < 2200 || image.naturalHeight < image.naturalWidth * 1.35) return [];
+    const tileHeight = Math.min(1900, Math.max(1100, Math.round(image.naturalWidth * 1.25)));
+    const overlap = Math.round(tileHeight * 0.16);
+    const stride = tileHeight - overlap;
+    const tiles = [];
+    for (let y = 0; y < image.naturalHeight && tiles.length < 6; y += stride) {
+      const height = Math.min(tileHeight, image.naturalHeight - y);
+      if (height < tileHeight * 0.35 && tiles.length) break;
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth;
+      canvas.height = height;
+      const context = canvas.getContext('2d');
+      context.fillStyle = '#ffffff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, y, image.naturalWidth, height, 0, 0, image.naturalWidth, height);
+      if (adaptive) applyAdaptiveThreshold(canvas);
+      tiles.push(adaptive ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', 0.94));
+      if (y + height >= image.naturalHeight) break;
+    }
+    return tiles;
+  }
+
+  function rememberProduct(receipt, item) {
+    if (!receipt || !item || item.needsAction || !Number(item.price)) return;
+    state.productLibrary = ReceiptIntelligence.learnProduct(state.productLibrary, {
+      id: uid('product'),
+      merchant: receipt.merchant,
+      date: receipt.date,
+      item
+    });
+  }
+
+  function refreshReceiptReconciliation(receipt) {
+    if (!receipt) return;
+    const reconciled = ReceiptIntelligence.reconcileReceipt({
+      items: receipt.items || [],
+      total: receipt.totalInferred ? 0 : receipt.total,
+      subtotal: receipt.subtotal,
+      tax: receipt.tax
+    }, {
+      createId: () => uid('item'),
+      imageForName: productImage
+    });
+    receipt.items = reconciled.items;
+    receipt.reconciliation = reconciled.reconciliation;
+  }
+
+  function confirmInferredTotal() {
+    const receipt = getReceipt();
+    if (!receipt || !receipt.totalInferred) return;
+    receipt.total = receiptSubtotal(receipt);
+    receipt.totalInferred = false;
+    refreshReceiptReconciliation(receipt);
+    persistState();
+    renderAll();
+    toast(`Receipt total confirmed at ${formatCurrency(receipt.total)}.`, 'success');
+  }
+
   async function applyParsedReceipt(receipt, parsed, sourceLabel = 'receipt photo') {
-    const itemSubtotal = parsed.items.reduce((sum, item) => sum + item.price, 0);
-    receipt.merchant = parsed.merchant || 'Scanned receipt';
-    receipt.date = parsed.date || localISO();
-    receipt.total = parsed.total || roundMoney(itemSubtotal);
-    receipt.items = parsed.items;
+    const enriched = ReceiptIntelligence.enrichReceipt(parsed, {
+      rawText: parsed.rawText || '',
+      productLibrary: state.productLibrary,
+      createId: () => uid('item'),
+      imageForName: productImage
+    });
+    const barcodeItems = enriched.items
+      .filter((item) => /^\d{8,14}$/.test(String(item.barcode || '')))
+      .slice(0, 4);
+    for (const item of barcodeItems) {
+      try {
+        const catalogProduct = await fetchBarcodeProduct(item.barcode);
+        if (catalogProduct.found) applyCatalogProductToItem(item, catalogProduct);
+      } catch {
+        item.needsAction = true;
+        item.reviewReason = 'A barcode was detected, but the product catalog could not verify it. Confirm the name and price.';
+      }
+    }
+    const itemSubtotal = enriched.items.reduce((sum, item) => sum + item.price, 0);
+    receipt.merchant = enriched.merchant || 'Scanned receipt';
+    receipt.storeId = enriched.storeId || '';
+    receipt.date = enriched.date || localISO();
+    receipt.subtotal = enriched.subtotal || 0;
+    receipt.tax = enriched.tax || 0;
+    receipt.total = enriched.total || roundMoney(itemSubtotal);
+    receipt.totalInferred = !enriched.total && itemSubtotal > 0;
+    receipt.items = enriched.items;
+    receipt.reconciliation = enriched.reconciliation;
     receipt.status = 'review';
     receipt.paymentStatus = { ...defaultPaymentStatus(), ...(receipt.paymentStatus || {}) };
     receipt.sourceName = receipt.sourceName || sourceLabel;
-    if (parsed.date && parsed.date !== localISO()) {
-      state.selectedDate = parsed.date;
-      state.calendarMonth = monthStartISO(parsed.date);
+    if (enriched.date && enriched.date !== localISO()) {
+      state.selectedDate = enriched.date;
+      state.calendarMonth = monthStartISO(enriched.date);
     }
     state.ocr = null;
     persistState();
     renderAll();
-    if (parsed.items.length) {
-      toast(`Found ${parsed.items.length} line item${parsed.items.length === 1 ? '' : 's'}. Check the matches, then sort them.`, 'success');
+    if (enriched.items.length) {
+      const actions = receiptActionItems(receipt).length + (receipt.totalInferred ? 1 : 0);
+      toast(actions
+        ? `Found ${enriched.items.length} line item${enriched.items.length === 1 ? '' : 's'}; ${actions} need${actions === 1 ? 's' : ''} confirmation.`
+        : `Found ${enriched.items.length} line item${enriched.items.length === 1 ? '' : 's'} and reconciled the totals.`, actions ? 'error' : 'success');
       const newDrifts = buildPriceDriftEvents().filter((event) => event.current.receiptId === receipt.id);
       if (newDrifts.length) {
         const first = newDrifts[0];
@@ -3408,6 +3851,7 @@
         const paddleResult = await runPaddleReceiptOcr(imageUrl);
         updateOcrUI(0.82, 'Checking the detected items…');
         const parsedPaddle = parseReceiptText(paddleResult.text, { confidence: paddleResult.confidence });
+        debugParsedReceipt('PaddleOCR', parsedPaddle);
         paddleCandidate = parsedPaddle;
         fallbackLanguages = receiptOcrLanguages(paddleResult.text);
         let coverage = parsedReceiptCoverage(parsedPaddle);
@@ -3415,13 +3859,25 @@
           updateOcrUI(0.86, 'Checking the full photo for missed lines…');
           const fullPhotoResult = await runPaddleReceiptOcr(receipt.imageUrl);
           const fullPhotoParsed = parseReceiptText(fullPhotoResult.text, { confidence: fullPhotoResult.confidence });
+          debugParsedReceipt('PaddleOCR full photo', fullPhotoParsed);
           if (parsedReceiptQuality(fullPhotoParsed) > parsedReceiptQuality(paddleCandidate)) {
             paddleCandidate = fullPhotoParsed;
             coverage = parsedReceiptCoverage(fullPhotoParsed);
           }
           fallbackLanguages = receiptOcrLanguages(`${paddleResult.text}\n${fullPhotoResult.text}`);
         }
-        if (paddleCandidate.items.length && (!paddleCandidate.total || coverage >= 0.45)) {
+        const paddleStore = ReceiptIntelligence.identifyStore(paddleCandidate.merchant, paddleResult.text);
+        const paddleCatalogEvidence = parsedReceiptCatalogEvidence(paddleCandidate);
+        const groceryNeedsDeeperPass = Boolean(paddleStore)
+          && ((paddleCandidate.items.length < 2 && !paddleCatalogEvidence.strong) || coverage < 0.95);
+        const suspiciousPaddleItems = paddleCandidate.items.filter((item) => ReceiptIntelligence.nameNeedsAction(item.name));
+        const tooManySuspiciousPaddleItems = suspiciousPaddleItems.length > Math.max(2, Math.ceil(paddleCandidate.items.length * 0.25));
+        const structureNeedsDeeperPass = parsedReceiptStructureNeedsReview(paddleCandidate);
+        if (paddleCandidate.items.length
+          && !groceryNeedsDeeperPass
+          && !structureNeedsDeeperPass
+          && !tooManySuspiciousPaddleItems
+          && ((!paddleCandidate.total && paddleCandidate.monetaryAmountCount <= 2) || (coverage >= 0.7 && coverage <= 1.15))) {
           await applyParsedReceipt(receipt, paddleCandidate);
           return;
         }
@@ -3469,20 +3925,74 @@
           preserve_interword_spaces: '1'
         });
         const croppedResult = await worker.recognize(imageUrl);
+        debugOcrText('Tesseract cropped', croppedResult.data.text);
         if (forceBackupScanner) console.info('Backup OCR cropped text', croppedResult.data.text);
         const croppedParsed = parseReceiptText(croppedResult.data.text, croppedResult.data);
+        debugParsedReceipt('Tesseract cropped', croppedParsed);
         candidates.push(croppedParsed);
 
         const croppedIsWeak = parsedReceiptQuality(croppedParsed) < 60
           || parsedReceiptCoverage(croppedParsed) < 0.35
           || Number(croppedResult.data.confidence || 0) < 75;
+        const croppedStore = ReceiptIntelligence.identifyStore(croppedParsed.merchant, croppedResult.data.text);
+        const shouldTileReceipt = croppedIsWeak || (Boolean(croppedStore)
+          && (croppedParsed.items.length < 3 || parsedReceiptCoverage(croppedParsed) < 0.95));
+        if (shouldTileReceipt) {
+          updateOcrUI(0.58, 'Reading the long receipt section by section…');
+          const tiles = await receiptOcrTiles(imageUrl);
+          if (tiles.length > 1) {
+            const tileTexts = [];
+            let tileConfidence = 0;
+            for (let index = 0; index < tiles.length; index += 1) {
+              updateOcrUI(0.58 + ((index + 1) / tiles.length) * 0.2, `Reading receipt section ${index + 1} of ${tiles.length}…`);
+              const tileResult = await worker.recognize(tiles[index]);
+              tileTexts.push(tileResult.data.text || '');
+              tileConfidence += Number(tileResult.data.confidence || 0);
+            }
+            const combinedTileText = tileTexts.join('\n');
+            debugOcrText('Tesseract tiled', combinedTileText);
+            if (forceBackupScanner) console.info('Backup OCR tiled text', combinedTileText);
+            const tiledParsed = parseReceiptText(combinedTileText, {
+              confidence: tileConfidence / tiles.length,
+              dedupeRepeatedLines: true
+            });
+            debugParsedReceipt('Tesseract tiled', tiledParsed);
+            candidates.push(tiledParsed);
+          }
+        }
         if (croppedIsWeak && imageUrl !== receipt.imageUrl) {
           updateOcrUI(0.68, 'Trying the natural receipt colors…');
           const naturalCropUrl = await autoCropReceipt(receipt.imageUrl, false);
           if (naturalCropUrl !== receipt.imageUrl && naturalCropUrl !== imageUrl) {
             const naturalResult = await worker.recognize(naturalCropUrl);
+            debugOcrText('Tesseract natural', naturalResult.data.text);
             if (forceBackupScanner) console.info('Backup OCR natural crop text', naturalResult.data.text);
-            candidates.push(parseReceiptText(naturalResult.data.text, naturalResult.data));
+            const naturalParsed = parseReceiptText(naturalResult.data.text, naturalResult.data);
+            debugParsedReceipt('Tesseract natural', naturalParsed);
+            candidates.push(naturalParsed);
+            const naturalStore = ReceiptIntelligence.identifyStore(naturalParsed.merchant, naturalResult.data.text);
+            if (naturalStore && (naturalParsed.items.length < 3 || parsedReceiptCoverage(naturalParsed) < 0.95)) {
+              updateOcrUI(0.72, 'Correcting shadows and reading each section…');
+              const adaptiveTiles = await receiptOcrTiles(naturalCropUrl, true);
+              if (adaptiveTiles.length > 1) {
+                const adaptiveTexts = [];
+                let adaptiveConfidence = 0;
+                for (let index = 0; index < adaptiveTiles.length; index += 1) {
+                  const adaptiveResult = await worker.recognize(adaptiveTiles[index]);
+                  adaptiveTexts.push(adaptiveResult.data.text || '');
+                  adaptiveConfidence += Number(adaptiveResult.data.confidence || 0);
+                }
+                const adaptiveText = adaptiveTexts.join('\n');
+                debugOcrText('Tesseract adaptive tiles', adaptiveText);
+                if (forceBackupScanner) console.info('Backup OCR adaptive tiled text', adaptiveText);
+                const adaptiveParsed = parseReceiptText(adaptiveText, {
+                  confidence: adaptiveConfidence / adaptiveTiles.length,
+                  dedupeRepeatedLines: true
+                });
+                debugParsedReceipt('Tesseract adaptive tiles', adaptiveParsed);
+                candidates.push(adaptiveParsed);
+              }
+            }
           }
         }
         if (imageUrl !== receipt.imageUrl && (croppedIsWeak || parsedReceiptQuality(paddleCandidate) < 45)) {
@@ -3492,15 +4002,27 @@
             preserve_interword_spaces: '1'
           });
           const fullResult = await worker.recognize(receipt.imageUrl);
+          debugOcrText('Tesseract full photo', fullResult.data.text);
           if (forceBackupScanner) console.info('Backup OCR full text', fullResult.data.text);
-          candidates.push(parseReceiptText(fullResult.data.text, fullResult.data));
+          const fullParsed = parseReceiptText(fullResult.data.text, fullResult.data);
+          debugParsedReceipt('Tesseract full photo', fullParsed);
+          candidates.push(fullParsed);
         }
       } finally {
         await worker.terminate();
       }
-      let bestParsed = candidates.reduce((best, candidate) => (
+      const reconciledCandidates = candidates.filter((candidate) => {
+        const coverage = parsedReceiptCoverage(candidate);
+        return Number(candidate?.total) > 0
+          && candidate?.items?.length >= 1
+          && coverage >= 0.7
+          && coverage <= 1.15
+          && !parsedReceiptStructureNeedsReview(candidate);
+      });
+      const candidatePool = reconciledCandidates.length ? reconciledCandidates : candidates;
+      let bestParsed = candidatePool.reduce((best, candidate) => (
         parsedReceiptQuality(candidate) > parsedReceiptQuality(best) ? candidate : best
-      ), candidates[0] || { merchant: 'Scanned receipt', date: localISO(), total: 0, items: [] });
+      ), candidatePool[0] || { merchant: 'Scanned receipt', date: localISO(), total: 0, items: [] });
       const candidateTotals = candidates
         .filter((candidate) => candidate?.items?.length && Number(candidate.total) > 0)
         .map((candidate) => Number(candidate.total));
@@ -3524,16 +4046,20 @@
     }
   }
 
-  function handleItemPhoto(file) {
+  async function handleItemPhoto(file) {
     if (!file || !itemDraft) return;
-    readFileAsDataURL(file)
-      .then((dataUrl) => compressDataUrl(dataUrl, 500, 0.82))
-      .then((compressed) => {
-        itemDraft.image = compressed;
-        $('#item-photo-preview').src = compressed;
-        toast('Product photo attached.', 'success');
-      })
-      .catch(() => toast('That photo could not be loaded.', 'error'));
+    try {
+      const dataUrl = await readFileAsDataURL(file);
+      const compressed = await compressDataUrl(dataUrl, 500, 0.82);
+      const productKey = uid('product');
+      const privateUrl = await uploadMediaImage(productKey, compressed);
+      itemDraft.image = privateUrl;
+      $('#item-photo-preview').src = privateUrl;
+      toast('Exact product photo attached and synced privately.', 'success');
+    } catch (error) {
+      console.warn('Could not sync product photo', error);
+      toast('That product photo could not be synced. Check the connection and try again.', 'error');
+    }
   }
 
   function closeMobileMenu() {
@@ -3627,11 +4153,11 @@
       case 'open-email-settings':
         openEmailSettings();
         break;
-      case 'save-email-settings':
-        saveEmailSettings();
+      case 'connect-gmail':
+        connectGmail();
         break;
-      case 'clear-email-settings':
-        clearEmailSettings();
+      case 'disconnect-gmail':
+        disconnectGmail();
         break;
       case 'refresh-monthly-reminders':
         renderMonthlyReminders();
@@ -3694,6 +4220,9 @@
       case 'confirm-all-items':
         confirmAllItems();
         break;
+      case 'confirm-inferred-total':
+        confirmInferredTotal();
+        break;
       case 'reopen-receipt':
         reopenReceipt();
         break;
@@ -3708,6 +4237,9 @@
         break;
       case 'delete-item':
         deleteEditingItem();
+        break;
+      case 'lookup-barcode':
+        lookupBarcodeProduct();
         break;
       case 'select-day':
         chooseDay(target.dataset.date);
@@ -3816,7 +4348,10 @@
 
     $('#reminder-email-input').addEventListener('change', (event) => {
       const person = $('#reminder-person-input').value;
-      state.contactEmails = { ...(state.contactEmails || {}), [person]: event.target.value.trim() };
+      const email = event.target.value.trim();
+      state.contactEmails = { ...(state.contactEmails || {}), [person]: email };
+      const member = state.members.find((entry) => entry.id === person);
+      if (member && member.role !== 'house') member.email = email;
       persistState();
       persistReminderScheduleControls();
     });
@@ -3875,6 +4410,8 @@
     bindEvents();
     renderAll();
     persistState({ remote: false });
+    handleGmailReturnStatus();
+    refreshGmailStatus({ silent: true });
     hydrateReceiptImages();
     window.setInterval(() => {
       if (state?.reminderSchedules?.length) renderMonthlyReminders();

@@ -14,7 +14,9 @@ BILL BASKET is a private household app for splitting receipts, tracking recurrin
 - Receipt photos are stored in private Cloudflare R2.
 - API routes reject unauthenticated requests and cross-origin writes.
 - No household data, email addresses, passwords, API keys, or runtime credentials belong in this repository.
-- Email-provider settings are stored locally on the device and are not copied into the shared household record.
+- Gmail access uses the narrow `gmail.send` OAuth scope. Bill Basket cannot read the connected inbox.
+- The Gmail refresh token is encrypted at rest in D1; Gmail passwords and OAuth secrets never enter browser storage or the repository.
+- Reminder delivery is restricted to email addresses saved in the household workspace and rate-limited.
 
 ## Stack
 
@@ -23,6 +25,7 @@ BILL BASKET is a private household app for splitting receipts, tracking recurrin
 - Cloudflare R2 for receipt images
 - Local browser OCR using PaddleOCR/Tesseract models
 - Installable PWA for iPhone, Android, and desktop browsers
+- Server-side Gmail delivery with an hourly Cloudflare trigger and idempotent GitHub Actions fallback
 
 ## Local development
 
@@ -37,6 +40,28 @@ For loopback development, open `/signin-with-chatgpt?return_to=/` to use the loc
 ## Production
 
 Publishing is handled through the Sites workflow. The hosting manifest declares the D1 `DB` and R2 `BUCKET` bindings. Apply migrations through the Sites deployment process.
+
+### One-time Gmail administrator setup
+
+After this setup, a household member only taps **Connect Gmail**, chooses an account, and approves send-only access once.
+
+1. In Google Cloud, enable the Gmail API and create a Web application OAuth client.
+2. Add the exact production callback URL: `https://YOUR_APP_ORIGIN/api/gmail/callback`.
+3. Request only `openid`, `email`, and `https://www.googleapis.com/auth/gmail.send` on the OAuth consent screen.
+4. Configure these hosted secrets/variables without committing their values:
+
+   - `GOOGLE_OAUTH_CLIENT_ID`
+   - `GOOGLE_OAUTH_CLIENT_SECRET`
+   - `GMAIL_TOKEN_ENCRYPTION_KEY` (random 32+ byte secret)
+   - `OAUTH_STATE_SECRET` (a different random 32+ byte secret)
+   - `REMINDER_CRON_SECRET` (a third random 32+ byte secret)
+   - `BILL_BASKET_APP_URL` (the HTTPS production origin)
+
+5. Apply the D1 migrations and deploy. The worker checks due reminders hourly in `America/Los_Angeles`. Its delivery claim prevents routine concurrent duplicates; an unusually ambiguous Gmail acceptance or network failure can still be retried, so the delivery log remains the source of truth.
+
+Google classifies `gmail.send` as a sensitive scope. An External consent app left in **Testing** issues refresh tokens that normally expire after seven days; publish the consent app to production and complete any Google verification it requests for durable automatic delivery.
+
+The optional GitHub Actions fallback requires repository variable `BILL_BASKET_REMINDER_URL` and repository secret `REMINDER_CRON_SECRET`. The URL must be the bare HTTPS origin of the deployed `*.chatgpt.site` app. It calls the same claimed-delivery scheduler every six hours and skips reminders already recorded as sent.
 
 ## Security
 

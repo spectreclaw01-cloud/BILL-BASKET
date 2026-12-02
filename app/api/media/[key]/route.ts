@@ -5,7 +5,7 @@ export const dynamic = "force-dynamic";
 
 const MAX_MEDIA_BYTES = 6 * 1024 * 1024;
 const ALLOWED_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
-const KEY_PATTERN = /^image-[A-Za-z0-9-]{8,100}$/;
+const KEY_PATTERN = /^(?:image|product)-[A-Za-z0-9-]{8,100}$/;
 
 async function signedIn() {
   const requestHeaders = await headers();

@@ -8,12 +8,15 @@
   "scripts": {
     "install:ci": "pnpm install --frozen-lockfile --prefer-offline --no-audit --no-fund",
     "prepare:ocr-assets": "node scripts/prepare-ocr-assets.mjs",
-    "predev": "node scripts/prepare-ocr-assets.mjs",
+    "sync:shell": "node scripts/sync-shell.mjs",
+    "predev": "node scripts/sync-shell.mjs && node scripts/prepare-ocr-assets.mjs",
     "dev": "node scripts/run-framework.mjs dev",
-    "prebuild": "node scripts/prepare-ocr-assets.mjs",
+    "prebuild": "node scripts/sync-shell.mjs && node scripts/prepare-ocr-assets.mjs",
     "build": "node scripts/run-framework.mjs build",
     "start": "node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js dev --config dist/server/wrangler.json --local --persist-to .wrangler/state --ip 127.0.0.1 --inspector-port 0",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next --ignore-pattern public/assets --ignore-pattern .wrangler --ignore-pattern .vinext",
+    "test:receipt-intelligence": "node scripts/receipt-intelligence-regression.mjs",
+    "test:gmail-reminders": "node --experimental-strip-types scripts/gmail-reminder-regression.ts",
     "test:security": "node scripts/security-smoke.mjs",
     "db:generate": "drizzle-kit generate"
   },

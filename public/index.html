@@ -20,7 +20,6 @@
   <script src="assets/vendor/tesseract.min.js"></script>
   <script src="assets/vendor/pdf.min.js"></script>
   <script src="assets/vendor/heic-to.js"></script>
-  <script src="assets/vendor/email.min.js"></script>
   <script src="assets/vendor/paddleocr.js"></script>
 </head>
 <body>
@@ -445,27 +444,26 @@
   <dialog class="modal email-settings-modal" id="email-settings-modal">
     <form method="dialog" class="modal-shell email-settings-shell" id="email-settings-form">
       <header class="modal-header">
-        <div><span class="section-kicker">Email delivery</span><h2>Connect an email sender</h2></div>
+        <div><span class="section-kicker">Email delivery</span><h2>Connect Gmail once</h2></div>
         <button class="icon-button modal-close" value="cancel" aria-label="Close"><svg><use href="#i-x"></use></svg></button>
       </header>
       <div class="modal-body email-settings-body">
-        <p class="people-intro">Bill Basket uses EmailJS to send directly from the page. Create an EmailJS service and template, then enter the public identifiers below.</p>
-        <label>Service ID<input id="email-service-input" type="text" maxlength="100" placeholder="service_xxxxxxx"></label>
-        <label>Template ID<input id="email-template-input" type="text" maxlength="100" placeholder="template_xxxxxxx"></label>
-        <label>Public key<input id="email-public-key-input" type="text" maxlength="160" placeholder="Your EmailJS public key"></label>
-        <label>Sender display name<input id="email-from-name-input" type="text" maxlength="80" value="Bill Basket"></label>
-        <label class="reminder-check-label settings-check"><input id="email-auto-send-input" type="checkbox"> Automatically send due monthly reminders while Bill Basket is open</label>
-        <div class="email-template-help">
-          <strong>Template variables</strong>
-          <code>{{to_email}} · {{to_name}} · {{subject}} · {{message}} · {{from_name}}</code>
-          <p>Use those variables in your EmailJS template. The public key is safe to store in this browser; never place a private API key here.</p>
+        <p class="people-intro">Choose one Gmail account and approve send-only access. Bill Basket never receives or stores your Gmail password and cannot read your inbox.</p>
+        <div class="gmail-connection-card" aria-live="polite">
+          <span class="gmail-connection-icon"><svg><use href="#i-mail"></use></svg></span>
+          <div>
+            <strong id="gmail-connection-status">Checking Gmail…</strong>
+            <p id="gmail-connection-detail">Confirming the shared household sender.</p>
+          </div>
         </div>
+        <div class="reminder-note"><svg><use href="#i-clock"></use></svg><span>Once connected, scheduled reminders run on the server—even when every phone and browser is closed.</span></div>
+        <div class="reminder-note"><svg><use href="#i-lock"></use></svg><span>The refresh token is encrypted in the private household database. Email delivery is restricted to addresses saved on household members.</span></div>
       </div>
       <footer class="modal-footer">
-        <button class="button button-outline" type="button" data-action="clear-email-settings">Disconnect</button>
+        <button class="button button-outline" id="gmail-disconnect-button" type="button" data-action="disconnect-gmail" hidden>Disconnect Gmail</button>
         <div class="footer-actions">
-          <button class="button button-ghost" value="cancel">Cancel</button>
-          <button class="button button-primary" type="button" data-action="save-email-settings">Save sender</button>
+          <button class="button button-ghost" value="cancel">Close</button>
+          <button class="button button-primary" id="gmail-connect-button" type="button" data-action="connect-gmail">Connect Gmail</button>
         </div>
       </footer>
     </form>
@@ -552,7 +550,7 @@
         <label>Message
           <textarea id="reminder-message-input" rows="10"></textarea>
         </label>
-        <div class="reminder-note"><svg><use href="#i-mail"></use></svg><span>Emails are sent directly through your connected sender. If no sender is connected, Bill Basket will ask you to connect one first.</span></div>
+        <div class="reminder-note"><svg><use href="#i-mail"></use></svg><span>Emails are sent through the shared Gmail connection. Monthly schedules keep running securely when Bill Basket is closed.</span></div>
       </div>
       <footer class="modal-footer">
         <button class="button button-outline" type="button" data-action="copy-reminder"><svg><use href="#i-receipt"></use></svg> Copy message</button>
@@ -582,6 +580,11 @@
             <label>Quantity<input id="item-qty-input" type="number" min="0.01" step="0.01"></label>
             <label>Line price<input id="item-price-input" type="number" min="0" step="0.01" required></label>
           </div>
+          <div class="barcode-lookup-row">
+            <label>Barcode <span class="optional-label">Optional</span><input id="item-barcode-input" type="text" inputmode="numeric" pattern="[0-9]{8,14}" maxlength="14" placeholder="Scan or enter UPC"></label>
+            <button class="button button-outline" id="item-barcode-lookup" type="button" data-action="lookup-barcode">Find product</button>
+          </div>
+          <p class="barcode-lookup-status" id="barcode-lookup-status" aria-live="polite"></p>
           <label>Assigned basket
             <select id="item-basket-input">
               <option value="">Unassigned</option>
@@ -612,6 +615,8 @@
   <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
   <div class="mobile-scrim" id="mobile-scrim"></div>
 
-  <script src="app.js?v=ocr-12"></script>
+  <!-- BILL_BASKET_SHELL_END -->
+  <script src="receipt-intelligence.js?v=13"></script>
+  <script src="app.js?v=ocr-27"></script>
 </body>
 </html>

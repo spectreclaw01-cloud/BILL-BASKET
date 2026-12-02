@@ -1,6 +1,7 @@
 import handler from "vinext/server/fetch-handler";
 import { runWithConnectorBinding } from "../lib/connector-context";
 import type { ConnectorBinding } from "../lib/connector-contract.mjs";
+import { runAutomaticReminders } from "../lib/automatic-reminders";
 
 const CSP = [
   "default-src 'self'",
@@ -57,6 +58,11 @@ const worker = {
       statusText: response.statusText,
       headers,
     });
+  },
+  async scheduled(_controller: ScheduledController, env: Cloudflare.Env, ctx: ExecutionContext) {
+    ctx.waitUntil(runAutomaticReminders(env).catch((error) => {
+      console.error("Automatic reminder run failed", error instanceof Error ? error.message : "unknown error");
+    }));
   },
 };
 

@@ -63,6 +63,28 @@ const shells = [
 ];
 for (const shell of shells) {
   assert.match(shell, /dompurify(?:-3\.5\.0)?\.min\.js/, 'DOMPurify must load in every app shell');
+  assert.doesNotMatch(shell, /email\.min\.js/, 'The retired browser-side EmailJS sender must not load');
 }
+
+const gmailSource = fs.readFileSync(path.join(root, 'lib/gmail.ts'), 'utf8');
+assert.match(gmailSource, /https:\/\/www\.googleapis\.com\/auth\/gmail\.send/, 'Gmail must use the send-only scope');
+assert.doesNotMatch(gmailSource, /https:\/\/mail\.google\.com\//, 'Broad Gmail mailbox access is forbidden');
+assert.match(gmailSource, /ON CONFLICT\(household_id, sent_by, hour_bucket\) DO UPDATE/, 'Gmail rate limiting must reserve quota atomically');
+assert.match(gmailSource, /WHERE email_send_quotas\.send_count < 20/, 'Gmail rate limiting must enforce its server-side cap');
+
+const gmailSendRoute = fs.readFileSync(path.join(root, 'app/api/gmail/send/route.ts'), 'utf8');
+assert.match(gmailSendRoute, /allowedRecipientEmails\(state\)\.has\(recipient\)/, 'Gmail sending must enforce the household recipient allow-list');
+assert.match(gmailSendRoute, /reserveManualSendQuota\(env\.DB, senderUserId\)/, 'Gmail sending must reserve quota before delivery');
+
+const reminderEngine = fs.readFileSync(path.join(root, 'lib/reminder-engine.ts'), 'utf8');
+assert.doesNotMatch(reminderEngine, /Object\.values\(state\.contactEmails/, 'Legacy contact fields must not authorize email recipients');
+assert.match(reminderEngine, /deliveryId: `member:\$\{personId\}`/, 'Automatic reminders must deduplicate by household member');
+
+const syncRoute = fs.readFileSync(path.join(root, 'app/api/sync/route.ts'), 'utf8');
+assert.match(syncRoute, /mediaBucket\.list\(cursor \? \{ prefix, cursor \} : \{ prefix \}\)/, 'Workspace reset must paginate through all private media');
+
+const reminderWorkflow = fs.readFileSync(path.join(root, '.github/workflows/monthly-reminders.yml'), 'utf8');
+assert.match(reminderWorkflow, /url\.protocol === "https:"/, 'Reminder fallback must require HTTPS before sending its bearer secret');
+assert.match(reminderWorkflow, /url\.hostname\.endsWith\("\.chatgpt\.site"\)/, 'Reminder fallback must restrict the bearer secret to the hosted app domain');
 
 console.log('Security smoke test passed: all HTML sinks use DOMPurify and dynamic member styling is validated.');
