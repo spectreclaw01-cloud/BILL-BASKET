@@ -47,8 +47,8 @@ export default function RootLayout({
         <script src="/assets/vendor/pdf.min.js" defer />
         <script src="/assets/vendor/heic-to.js" defer />
         <script src="/assets/vendor/paddleocr.js" defer />
-        <script src="/receipt-intelligence.js?v=14" defer />
-        <script src="/app.js?v=invite-email-1" defer />
+        <script src="/receipt-intelligence.js?v=18" defer />
+        <script src="/app.js?v=receipt-camera-5" defer />
       </head>
       <body>{children}</body>
     </html>

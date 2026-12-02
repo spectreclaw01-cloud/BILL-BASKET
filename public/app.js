@@ -3233,59 +3233,9 @@
       analysisContext.drawImage(image, 0, 0, analysisWidth, analysisHeight);
       const pixels = analysisContext.getImageData(0, 0, analysisWidth, analysisHeight).data;
 
-      const isPaper = (x, y) => {
-        const index = (y * analysisWidth + x) * 4;
-        const r = pixels[index];
-        const g = pixels[index + 1];
-        const b = pixels[index + 2];
-        const maxChannel = Math.max(r, g, b);
-        const minChannel = Math.min(r, g, b);
-        return (r + g + b) / 3 > 130 && maxChannel - minChannel < 28;
-      };
-
-      const findLongestRun = (values, threshold) => {
-        let currentStart = -1;
-        let bestStart = -1;
-        let bestEnd = -1;
-        for (let index = 0; index < values.length; index += 1) {
-          if (values[index] > threshold) {
-            if (currentStart === -1) currentStart = index;
-          } else if (currentStart !== -1) {
-            if (bestStart === -1 || index - currentStart > bestEnd - bestStart) {
-              bestStart = currentStart;
-              bestEnd = index - 1;
-            }
-            currentStart = -1;
-          }
-        }
-        if (currentStart !== -1 && (bestStart === -1 || values.length - currentStart > bestEnd - bestStart)) {
-          bestStart = currentStart;
-          bestEnd = values.length - 1;
-        }
-        return bestStart === -1 ? null : { start: bestStart, end: bestEnd };
-      };
-
-      const columnRatios = Array.from({ length: analysisWidth }, (_, x) => {
-        let paperPixels = 0;
-        for (let y = 0; y < analysisHeight; y += 1) {
-          if (isPaper(x, y)) paperPixels += 1;
-        }
-        return paperPixels / analysisHeight;
-      });
-      const horizontalRun = findLongestRun(columnRatios, 0.35);
-      if (!horizontalRun) return dataUrl;
-
-      const rowRatios = Array.from({ length: analysisHeight }, (_, y) => {
-        let paperPixels = 0;
-        let totalPixels = 0;
-        for (let x = horizontalRun.start; x <= horizontalRun.end; x += 1) {
-          if (isPaper(x, y)) paperPixels += 1;
-          totalPixels += 1;
-        }
-        return paperPixels / Math.max(1, totalPixels);
-      });
-      const verticalRun = findLongestRun(rowRatios, 0.2);
-      if (!verticalRun) return dataUrl;
+      const bounds = ReceiptIntelligence.findReceiptPhotoBounds(pixels, analysisWidth, analysisHeight);
+      if (!bounds) return dataUrl;
+      const { horizontalRun, verticalRun } = bounds;
 
       const scaleX = image.naturalWidth / analysisWidth;
       const scaleY = image.naturalHeight / analysisHeight;
@@ -3310,7 +3260,7 @@
       outputContext.fillStyle = '#ffffff';
       outputContext.fillRect(0, 0, outputCanvas.width, outputCanvas.height);
       outputContext.drawImage(image, crop.x, crop.y, crop.width, crop.height, 0, 0, outputCanvas.width, outputCanvas.height);
-      if (enhance) {
+      if (enhance && !bounds.shaded) {
         const enhanced = outputContext.getImageData(0, 0, outputCanvas.width, outputCanvas.height);
         const enhancedPixels = enhanced.data;
         for (let index = 0; index < enhancedPixels.length; index += 4) {
@@ -3855,7 +3805,7 @@
     updateOcrUI(0.62, 'Reading items and prices…');
     const [result] = await ocr.predict(image);
     const items = Array.isArray(result?.items) ? result.items : [];
-    const text = items.map((item) => item.text || '').filter(Boolean).join('\n');
+    const text = ReceiptIntelligence.receiptTextFromBoxes(items);
     const confidence = items.length
       ? items.reduce((sum, item) => sum + Number(item.score || 0), 0) / items.length * 100
       : 0;
@@ -4006,7 +3956,9 @@
     persistState();
     renderAll();
     if (enriched.items.length) {
-      const actions = receiptActionItems(receipt).length + (receipt.totalInferred ? 1 : 0);
+      const reviewItems = receiptActionItems(receipt);
+      const arithmeticNeedsReview = receipt.totalInferred || receipt.reconciliation?.needsAction;
+      const actions = reviewItems.length + (arithmeticNeedsReview && !reviewItems.some((item) => item.source === 'arithmetic') ? 1 : 0);
       toast(actions
         ? `Found ${enriched.items.length} line item${enriched.items.length === 1 ? '' : 's'}; ${actions} need${actions === 1 ? 's' : ''} confirmation.`
         : `Found ${enriched.items.length} line item${enriched.items.length === 1 ? '' : 's'} and reconciled the totals.`, actions ? 'error' : 'success');
@@ -4060,7 +4012,7 @@
           && !groceryNeedsDeeperPass
           && !structureNeedsDeeperPass
           && !tooManySuspiciousPaddleItems
-          && ((!paddleCandidate.total && paddleCandidate.monetaryAmountCount <= 2) || (coverage >= 0.7 && coverage <= 1.15))) {
+          && paddleCandidate.total && coverage >= 0.7 && coverage <= 1.15) {
           await applyParsedReceipt(receipt, paddleCandidate);
           return;
         }
@@ -4114,7 +4066,7 @@
         debugParsedReceipt('Tesseract cropped', croppedParsed);
         candidates.push(croppedParsed);
 
-        const croppedIsWeak = parsedReceiptQuality(croppedParsed) < 60
+        const croppedIsWeak = !croppedParsed.total || parsedReceiptQuality(croppedParsed) < 60
           || parsedReceiptCoverage(croppedParsed) < 0.35
           || Number(croppedResult.data.confidence || 0) < 75;
         const croppedStore = ReceiptIntelligence.identifyStore(croppedParsed.merchant, croppedResult.data.text);
@@ -4154,7 +4106,7 @@
             debugParsedReceipt('Tesseract natural', naturalParsed);
             candidates.push(naturalParsed);
             const naturalStore = ReceiptIntelligence.identifyStore(naturalParsed.merchant, naturalResult.data.text);
-            if (naturalStore && (naturalParsed.items.length < 3 || parsedReceiptCoverage(naturalParsed) < 0.95)) {
+            if (!naturalParsed.total || (naturalStore && (naturalParsed.items.length < 3 || parsedReceiptCoverage(naturalParsed) < 0.95))) {
               updateOcrUI(0.72, 'Correcting shadows and reading each section…');
               const adaptiveTiles = await receiptOcrTiles(naturalCropUrl, true);
               if (adaptiveTiles.length > 1) {
