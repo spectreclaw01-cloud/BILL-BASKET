@@ -255,6 +255,17 @@ try {
   const memberHtml = await (await request(b, '/')).text();
   assert.match(memberHtml, /data-household-app="member"/);
   assert.match(memberHtml, /Manage people and invites/);
+  assert.equal((await request(null, '/api/products/00190646631529/image')).status, 401);
+  for (const barcode of ['00098308227717', '00190646631529', '00646670538278']) {
+    const retailImage = await request(b, '/api/products/' + barcode + '/image');
+    assert.equal(retailImage.status, 302);
+    const thumbnail = retailImage.headers.get('location');
+    assert.equal(thumbnail, '/assets/products/' + barcode + '.png');
+    const image = await request(b, thumbnail);
+    assert.equal(image.status, 200);
+    assert.match(image.headers.get('content-type'), /^image[/]png/);
+    assert.deepEqual([...new Uint8Array(await image.arrayBuffer()).slice(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+  }
   assert.equal((await request(outside, '/api/gmail/status')).status, 401);
   assert.equal((await request(b, '/api/sync', {method:'DELETE'})).status, 403);
 
