@@ -1,0 +1,45 @@
+name: Background reminder fallback
+
+on:
+  schedule:
+    - cron: "37 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bill-basket-reminders
+  cancel-in-progress: false
+
+jobs:
+  run-reminders:
+    name: Check due reminders
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      REMINDER_URL: ${{ vars.BILL_BASKET_REMINDER_URL }}
+      REMINDER_SECRET: ${{ secrets.REMINDER_CRON_SECRET }}
+    steps:
+      - name: Run the idempotent reminder check
+        shell: bash
+        run: |
+          if [[ -z "$REMINDER_URL" || -z "$REMINDER_SECRET" ]]; then
+            echo "Reminder fallback is not configured; the Cloudflare hourly trigger remains primary."
+            exit 0
+          fi
+          node --input-type=module -e '
+            const url = new URL(process.env.REMINDER_URL);
+            const allowed = url.protocol === "https:"
+              && url.hostname.endsWith(".chatgpt.site")
+              && !url.username
+              && !url.password
+              && (url.pathname === "/" || url.pathname === "");
+            if (!allowed) throw new Error("Reminder URL must be an HTTPS chatgpt.site origin with no path or credentials.");
+          '
+          REMINDER_URL="${REMINDER_URL%/}"
+          curl --fail --silent --show-error --retry 3 \
+            --request POST \
+            --header "Authorization: Bearer $REMINDER_SECRET" \
+            --header "Accept: application/json" \
+            "$REMINDER_URL/api/reminders/run"

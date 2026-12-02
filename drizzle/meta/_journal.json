@@ -8,6 +8,20 @@
       "when": 1796017044265,
       "tag": "0000_long_saracen",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1796170842428,
+      "tag": "0001_wakeful_wallop",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1796172817803,
+      "tag": "0002_bitter_shadow_king",
+      "breakpoints": true
     }
   ]
 }

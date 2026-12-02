@@ -45,9 +45,9 @@ export default function RootLayout({
         <script src="/assets/vendor/tesseract.min.js" defer />
         <script src="/assets/vendor/pdf.min.js" defer />
         <script src="/assets/vendor/heic-to.js" defer />
-        <script src="/assets/vendor/email.min.js" defer />
         <script src="/assets/vendor/paddleocr.js" defer />
-        <script src="/app.js?v=ocr-12" defer />
+        <script src="/receipt-intelligence.js?v=13" defer />
+        <script src="/app.js?v=ocr-27" defer />
       </head>
       <body>{children}</body>
     </html>

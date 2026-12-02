@@ -21,6 +21,7 @@ const defaultMembers = [
 const emptyState = {
   recurringCharges: [],
   reminderSchedules: [],
+  productLibrary: [],
   members: defaultMembers,
   contactEmails: {},
   receipts: [],
@@ -41,6 +42,7 @@ const memberSchema = z.object({
 const sharedStateSchema = z.object({
   recurringCharges: z.array(z.record(z.string(), z.unknown())).max(500),
   reminderSchedules: z.array(z.record(z.string(), z.unknown())).max(20),
+  productLibrary: z.array(z.record(z.string(), z.unknown())).max(1000).default([]),
   members: z.array(memberSchema).min(1).max(6),
   contactEmails: z.record(z.string(), z.string().max(160)).default({}),
   receipts: z.array(z.record(z.string(), z.unknown())).max(1000),
@@ -107,6 +109,13 @@ function bucket() {
 }
 
 async function ensureHousehold() {
+  await database().prepare(`CREATE TABLE IF NOT EXISTS households (
+    id text PRIMARY KEY NOT NULL,
+    state_json text NOT NULL,
+    revision integer DEFAULT 1 NOT NULL,
+    updated_at text NOT NULL,
+    updated_by text NOT NULL
+  )`).run();
   await database().prepare(
     "INSERT OR IGNORE INTO households (id, state_json, revision, updated_at, updated_by) VALUES (?, ?, 1, ?, ?)"
   ).bind(HOUSEHOLD_ID, JSON.stringify(emptyState), new Date().toISOString(), "system").run();
@@ -191,10 +200,23 @@ export async function DELETE(request: Request) {
   if (!sameOrigin(request)) return json({ error: "Invalid request origin." }, 403);
   await ensureHousehold();
 
-  const media = await bucket().list({ prefix: "household/primary/media/" });
-  if (media.objects.length) {
-    await bucket().delete(media.objects.map((object) => object.key));
+  const mediaBucket = bucket();
+  const prefix = "household/primary/media/";
+  let cursor: string | undefined;
+  let mediaCleanupComplete = false;
+  for (let pageNumber = 0; pageNumber < 10_000; pageNumber += 1) {
+    const media = await mediaBucket.list(cursor ? { prefix, cursor } : { prefix });
+    if (media.objects.length) await mediaBucket.delete(media.objects.map((object) => object.key));
+    if (!media.truncated) {
+      mediaCleanupComplete = true;
+      break;
+    }
+    if (!media.cursor || media.cursor === cursor) {
+      throw new Error("Media cleanup pagination did not advance.");
+    }
+    cursor = media.cursor;
   }
+  if (!mediaCleanupComplete) throw new Error("Media cleanup exceeded the safe pagination limit.");
 
   const current = await readHousehold();
   const revision = Number(current?.revision || 1) + 1;

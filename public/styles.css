@@ -57,6 +57,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 html {
   min-width: 320px;
   scroll-behavior: smooth;
@@ -1099,6 +1103,12 @@ svg {
   animation: item-in 360ms ease both;
 }
 
+.item-card.needs-action,
+.basket-item.needs-action {
+  border-color: #d8a84b;
+  box-shadow: 0 0 0 2px rgba(216, 168, 75, 0.12);
+}
+
 @keyframes item-in {
   from { opacity: 0; transform: scale(0.96); }
   to { opacity: 1; transform: scale(1); }
@@ -1151,6 +1161,65 @@ svg {
   margin-top: 2px;
   color: var(--ink-soft);
   font-size: 0.63rem;
+}
+
+.item-action-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  margin-top: 5px;
+  color: #744d0d;
+  background: var(--warning-soft);
+  border: 1px solid rgba(176, 119, 28, 0.24);
+  border-radius: 999px;
+  font-size: 0.6rem;
+  font-weight: 800;
+}
+
+.item-action-chip svg {
+  width: 12px;
+  height: 12px;
+}
+
+.receipt-reconciliation {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 9px;
+  margin-top: 9px;
+  color: #2e6c56;
+  background: var(--success-soft);
+  border: 1px solid rgba(46, 108, 86, 0.16);
+  border-radius: 10px;
+  font-size: 0.62rem;
+  line-height: 1.35;
+}
+
+.receipt-reconciliation.needs-action {
+  color: #744d0d;
+  background: var(--warning-soft);
+  border-color: rgba(176, 119, 28, 0.22);
+}
+
+.receipt-reconciliation svg {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  margin-top: 1px;
+}
+
+.receipt-reconciliation strong {
+  display: block;
+  margin-bottom: 1px;
+}
+
+.receipt-reconciliation .reconciliation-confirm {
+  flex: 0 0 auto;
+  min-height: 28px;
+  padding: 4px 8px;
+  margin-left: auto;
+  font-size: 0.62rem;
 }
 
 .item-price {
@@ -2358,6 +2427,26 @@ svg {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
+}
+
+.barcode-lookup-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+
+.barcode-lookup-row .button {
+  min-height: 42px;
+  white-space: nowrap;
+}
+
+.barcode-lookup-status {
+  min-height: 1.2em;
+  margin: -7px 0 0;
+  color: var(--ink-soft);
+  font-size: 0.63rem;
+  line-height: 1.35;
 }
 
 .modal-footer {
@@ -4685,7 +4774,7 @@ svg {
   font-size: 0.6rem;
 }
 
-/* Email provider settings */
+/* Gmail connection */
 .email-settings-modal {
   width: min(680px, calc(100vw - 28px));
 }
@@ -4698,6 +4787,47 @@ svg {
 .email-settings-body {
   display: grid;
   gap: 12px;
+}
+
+.gmail-connection-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  padding: 16px;
+  background: var(--surface-muted);
+  border: 1px solid var(--line-soft);
+  border-radius: 14px;
+}
+
+.gmail-connection-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  color: var(--house);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.gmail-connection-icon svg {
+  width: 21px;
+  height: 21px;
+}
+
+.gmail-connection-card strong {
+  display: block;
+  color: var(--ink);
+  font-size: 0.86rem;
+}
+
+.gmail-connection-card p {
+  margin: 3px 0 0;
+  color: var(--ink-soft);
+  font-size: 0.72rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .email-settings-body > label {

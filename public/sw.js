@@ -1,9 +1,10 @@
-const CACHE_NAME = 'bill-basket-shell-v19';
+const CACHE_NAME = 'bill-basket-shell-v36';
 const APP_SHELL = [
   './',
   './index.html',
   './styles.css',
-  './app.js?v=ocr-12',
+  './receipt-intelligence.js?v=13',
+  './app.js?v=ocr-27',
   './theme-init.js',
   './assets/fonts/dm-sans-latin.woff2',
   './assets/fonts/fraunces-latin.woff2',
@@ -12,6 +13,7 @@ const APP_SHELL = [
   './assets/icon-192.png',
   './assets/icon-512.png',
   './assets/receipt-placeholder.svg',
+  './assets/product-placeholder.svg',
   './assets/vendor/dompurify-3.5.0.min.js'
 ];
 
