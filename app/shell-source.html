@@ -485,8 +485,12 @@
           <legend>Invite a household member</legend>
           <label>Personal basket<select id="household-invite-basket"></select></label>
           <label>Google sign-in email<input id="household-invite-email" type="email" maxlength="160" autocomplete="off"></label>
-          <button class="button button-outline" type="button" data-action="create-household-invite">Create one-time code</button>
+          <div class="invite-actions">
+            <button class="button button-primary" type="button" data-action="email-household-invite">Send email invite</button>
+            <button class="button button-outline" type="button" data-action="create-household-invite">Create one-time code</button>
+          </div>
           <p id="household-invite-result" role="status"></p>
+          <button id="household-invite-connect" class="button button-outline" type="button" data-action="connect-gmail" hidden>Connect Gmail</button>
           <div id="household-invite-copy" hidden>
             <label>Invite code<input id="household-invite-code" readonly spellcheck="false" autocomplete="off"></label>
             <button class="button button-outline" type="button" data-action="copy-household-invite">Copy code</button>

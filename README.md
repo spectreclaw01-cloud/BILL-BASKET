@@ -48,7 +48,7 @@ Create a Google OAuth web client for sign-in and register `https://YOUR_APP_ORIG
 
 A new user can sign in with Google and choose **Create household** to start with an empty workspace. Each account has one active household. An invited user chooses **Join an existing household** and enters their code.
 
-The owner can create a code under **People & baskets** for a saved, unlinked personal basket and the invitee's Google sign-in email. The code expires after 48 hours. Creating another code for the same basket replaces the previous code.
+Under **People & baskets**, the household owner can create a code or email an invitation for a saved, unlinked personal basket. Email invitations use the household’s connected Gmail sender and include a join link and code. The invitee signs in with the Google email the owner entered. The code expires after 48 hours. Creating another code for the same basket replaces the previous code.
 
 The invitee opens the Site, signs in with that Gmail or Google Workspace account, and enters the code once. The server saves the link from that Google account ID to the basket. Receipt splits and payment history keep their existing basket IDs. House is shared and cannot be claimed or invited. Workspace pages and data APIs require a linked account or the configured owner.
 

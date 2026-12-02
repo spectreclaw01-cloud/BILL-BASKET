@@ -37,6 +37,7 @@ export default function RootLayout({
     <html lang="en">
       <head>
         <Script src="/theme-init.js" strategy="beforeInteractive" />
+        <Script src="/invite-link.js?v=1" strategy="beforeInteractive" />
         <meta httpEquiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; form-action 'self'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; worker-src 'self' blob:; media-src 'self' blob:; manifest-src 'self'; upgrade-insecure-requests" />
         <meta name="referrer" content="same-origin" />
         <link rel="preload" href="/assets/fonts/dm-sans-latin.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
@@ -47,7 +48,7 @@ export default function RootLayout({
         <script src="/assets/vendor/heic-to.js" defer />
         <script src="/assets/vendor/paddleocr.js" defer />
         <script src="/receipt-intelligence.js?v=14" defer />
-        <script src="/app.js?v=households-1" defer />
+        <script src="/app.js?v=invite-email-1" defer />
       </head>
       <body>{children}</body>
     </html>

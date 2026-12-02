@@ -2418,33 +2418,58 @@
     if (available.some((member) => member.id === selection)) inviteBasket.value = selection;
   }
 
-  async function createHouseholdInvite(button) {
+  let latestHouseholdInvite = null;
+
+  function clearHouseholdInvite() {
+    latestHouseholdInvite = null;
+    $('#household-invite-connect').hidden = true;
+    $('#household-invite-result').textContent = '';
+    $('#household-invite-code').value = '';
+    $('#household-invite-copy').hidden = true;
+  }
+
+  async function submitHouseholdInvite(delivery) {
     const basket = $('#household-invite-basket');
     const email = $('#household-invite-email');
     const result = $('#household-invite-result');
+    const connect = $('#household-invite-connect');
+    const memberId = basket.value;
+    const recipient = email.value.trim().toLowerCase();
     result.textContent = '';
-    $('#household-invite-copy').hidden = true;
-    $('#household-invite-code').value = '';
-    if (!basket.value || !email.value.trim() || !email.reportValidity()) {
+    connect.hidden = true;
+    if (!memberId || !recipient || !email.reportValidity()) {
       result.textContent = 'Choose a saved basket and enter the person’s Google sign-in email.';
       return;
     }
-    button.disabled = true;
+
+    const controls = [basket, email, ...$$('#household-invite-settings .invite-actions button')];
+    controls.forEach((control) => { control.disabled = true; });
+    result.textContent = delivery === 'email' ? 'Sending invite…' : 'Creating invite code…';
+    const existingCode = delivery === 'email' && latestHouseholdInvite?.memberId === memberId
+      && latestHouseholdInvite?.email === recipient ? latestHouseholdInvite.code : undefined;
+
     try {
       const response = await fetch('/api/invites', {
         method: 'POST', credentials: 'same-origin', cache: 'no-store',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ memberId: basket.value, email: email.value.trim() })
+        body: JSON.stringify({ memberId, email: recipient, delivery, existingCode })
       });
       const payload = await response.json().catch(() => ({}));
-      if (!response.ok || typeof payload.code !== 'string') throw new Error(payload.error || 'Could not create an invite.');
+      if (!response.ok || !/^[a-f0-9]{32}$/.test(payload.code || '')) {
+        connect.hidden = !payload.needsGmail;
+        throw new Error(payload.error || 'Could not create an invite.');
+      }
+
+      latestHouseholdInvite = { memberId, email: recipient, code: payload.code };
       $('#household-invite-code').value = payload.code.match(/.{8}/g).join('-');
       $('#household-invite-copy').hidden = false;
-      result.textContent = 'Share this code and the Bill Basket link with the invitee. The code expires in 48 hours.';
+      result.textContent = payload.emailSent
+        ? `Invite sent to ${recipient}. They’ll get a link and a one-time code.`
+        : payload.error || 'Share this code and the Bill Basket link. The code expires in 48 hours.';
     } catch (error) {
       result.textContent = error.message || 'Could not create an invite.';
     } finally {
-      button.disabled = false;
+      controls.forEach((control) => { control.disabled = false; });
     }
   }
 
@@ -2464,9 +2489,7 @@
   function openPeopleEditor() {
     peopleDraft = BASKETS.map((member) => ({ ...member }));
     $('#household-invite-email').value = '';
-    $('#household-invite-result').textContent = '';
-    $('#household-invite-code').value = '';
-    $('#household-invite-copy').hidden = true;
+    clearHouseholdInvite();
     renderPeopleEditor();
     const modal = $('#people-modal');
     if (!modal.open) modal.showModal();
@@ -4291,7 +4314,10 @@
         claimMemberIdentity(target.dataset.memberId);
         break;
       case 'create-household-invite':
-        createHouseholdInvite(target);
+        submitHouseholdInvite('code');
+        break;
+      case 'email-household-invite':
+        submitHouseholdInvite('email');
         break;
       case 'copy-household-invite':
         copyHouseholdInvite();
@@ -4544,6 +4570,9 @@
     $('#reminder-modal').addEventListener('click', (event) => {
       if (event.target === event.currentTarget) closeReminder();
     });
+    $('#household-invite-basket').addEventListener('change', clearHouseholdInvite);
+    $('#household-invite-email').addEventListener('input', clearHouseholdInvite);
+
     $('#people-modal').addEventListener('click', (event) => {
       if (event.target === event.currentTarget) closePeopleEditor();
     });
