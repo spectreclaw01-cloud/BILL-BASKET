@@ -6,6 +6,59 @@ const intelligence = globalThis.BillBasketReceiptIntelligence;
 assert.ok(intelligence, 'Receipt intelligence module did not initialize');
 assert.ok(intelligence.STARTER_PRODUCTS.length >= 100, 'Starter product library unexpectedly shrank');
 
+const photoWidth = 100;
+const photoHeight = 130;
+const photo = new Uint8ClampedArray(photoWidth * photoHeight * 4);
+function paintPhotoRect(left, top, right, bottom, [red, green, blue]) {
+  for (let y = top; y < bottom; y += 1) {
+    for (let x = left; x < right; x += 1) {
+      photo.set([red, green, blue, 255], (y * photoWidth + x) * 4);
+    }
+  }
+}
+
+paintPhotoRect(0, 0, photoWidth, photoHeight, [173, 112, 81]);
+paintPhotoRect(24, 8, 88, 122, [148, 128, 103]);
+paintPhotoRect(24, 35, 52, 117, [191, 182, 174]);
+assert.deepEqual(intelligence.findReceiptPhotoBounds(photo, photoWidth, photoHeight), {
+  horizontalRun: { start: 24, end: 87 },
+  verticalRun: { start: 8, end: 121 },
+  shaded: true,
+}, 'The paper crop must include the shaded price column on a warm background');
+
+paintPhotoRect(0, 0, photoWidth, photoHeight, [149, 127, 105]);
+paintPhotoRect(24, 8, 88, 122, [230, 230, 223]);
+assert.deepEqual(intelligence.findReceiptPhotoBounds(photo, photoWidth, photoHeight), {
+  horizontalRun: { start: 24, end: 87 },
+  verticalRun: { start: 8, end: 121 },
+}, 'A pale background must not expand the crop of a well-lit sheet');
+
+const box = (text, left, top, width, height = 16) => ({
+  text,
+  poly: [[left, top], [left + width, top], [left + width, top + height], [left, top + height]],
+});
+const boxedText = intelligence.receiptTextFromBoxes([
+  box('4.99', 300, 103, 48),
+  box('BROWN RICE', 20, 100, 110),
+  box('GRANOLA', 20, 126, 100),
+  box('3.79', 300, 121, 48),
+  box('TOTAL', 20, 157, 50),
+  box('$8.78', 300, 161, 48),
+]);
+assert.equal(boxedText, 'BROWN RICE 4.99\nGRANOLA 3.79\nTOTAL $8.78');
+assert.deepEqual(intelligence.parseOcrLineItems(boxedText, { total: 8.78 }).items
+  .map((item) => [item.rawName, item.price]), [['BROWN RICE', 4.99], ['GRANOLA', 3.79]]);
+
+assert.equal(intelligence.receiptTextFromBoxes([
+  box('DAIRY', 20, 14, 36),
+  box('VANILLA', 24, 30, 63),
+  box('OATMILK', 78, 24, 65),
+  box('5.49', 300, 32, 48),
+]), 'DAIRY\nVANILLA OATMILK 5.49', 'A product fragment must not attach to a nearby category heading');
+
+assert.equal(intelligence.similarity('Organic XRolled Oats', 'Organic Rolled Oats'), 0.91);
+assert.ok(intelligence.similarity('Sparkling Water 10', 'Sparkling Water 100') < 0.86);
+
 assert.equal(intelligence.identifyStore("TRADER JOE'S #123")?.id, 'trader-joes');
 assert.equal(intelligence.identifyStore('TRADEK')?.id, 'trader-joes', 'Common OCR damage to the Trader Joe’s logo should still identify the store');
 assert.equal(intelligence.identifyStore('WHOLE FOODS MARKET')?.id, 'whole-foods');

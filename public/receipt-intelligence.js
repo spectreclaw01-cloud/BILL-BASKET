@@ -2,6 +2,7 @@
   'use strict';
 
   const root = typeof window === 'object' ? window : globalThis;
+  const RECEIPT_CATEGORY_HEADER = /^(GROCERY|DAIRY|PRODUC(?:E)?|BAKERY|MEAT|SEAFOOD|FROZEN|PANTRY|HOUSEHOLD|HEALTH|SNACKS?)\s*:?$/i;
 
   const STORE_PROFILES = Object.freeze([
     {
@@ -200,9 +201,12 @@
     const intersection = [...leftTokens].filter((token) => rightTokens.has(token)).length;
     const union = new Set([...leftTokens, ...rightTokens]).size;
     const jaccard = union ? intersection / union : 0;
-    const edit = 1 - levenshtein(left, right) / Math.max(left.length, right.length);
+    const distance = levenshtein(left, right);
+    const edit = 1 - distance / Math.max(left.length, right.length);
+    const extraLetter = intersection >= 2 && leftTokens.size === rightTokens.size
+      && Math.abs(left.length - right.length) === 1 && distance === 1 && !/\d/.test(left + right);
     const subset = intersection === Math.min(leftTokens.size, rightTokens.size) && intersection >= 2 ? 0.94 : 0;
-    return Math.max(subset, jaccard * 0.68 + edit * 0.32);
+    return Math.max(extraLetter ? 0.91 : 0, subset, jaccard * 0.68 + edit * 0.32);
   }
 
   function safeProductImage(value) {
@@ -348,7 +352,6 @@
     const totalPattern = /\b(grand\s+[tliyf]otal|[tliyf]otal|amount\s+due|balance\s+(?:due|to\s+pay)|(?:ba|e[.]?)?lance\s+due|summe|gesamt|zu\s+zahlen|endbetrag|totaal|te\s+betalen|montant|totale|suma|importe)\b/i;
     const itemSkipPattern = /\b(subtota[l1i]|sub\s+total|sub-total|net\s*sales?|grand\s+[tliyf]otal|[tliyf]otal|summe|gesamt|zu\s+zahlen|endbetrag|totaal|te\s+betalen|montant|totale|suma|importe|tax|vat|mwst|visa|mastercard|amex|discover|cash|change|balance|due|amount\s+due|credit|debit|paid|savings|discount|member|items?\s+sold|sold\s+items?|approval|auth|phone|telephone|store\s*#|transaction|thank you|pin|ref#?|reference|issuer|purchase|card|seq|tid|mid|aid|tvr|tsi|arc|iad)\b/i;
     const nonItemPattern = /\b(cashier|operator|register|terminal|merchant\s*id|invoice|receipt|customer\s+copy|address|street|avenue|road|highway|tel|www\.|\.com|date|time)\b/i;
-    const categoryHeader = /^(GROCERY|DAIRY|PRODUC(?:E)?|BAKERY|MEAT|SEAFOOD|FROZEN|PANTRY|HOUSEHOLD|HEALTH|SNACKS?)\s*:?$/i;
     const paymentHeader = /^\s*(?:CREDIT|DEBIT|CASH|PAYMENT|APPROVED|VISA|MASTERCARD|AMEX|QTY|QUANTITY|UNIT\s+PRICE)\b/i;
     const promotionalLine = /f[o0]r\s*[$€£]?\s*\d{1,5}[.,]\d{2}/i;
     const totalCompanionIndexes = new Set();
@@ -394,7 +397,7 @@
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index];
       const cleaned = cleanOcrItemName(line);
-      if (categoryHeader.test(cleaned)) {
+      if (RECEIPT_CATEGORY_HEADER.test(cleaned)) {
         pendingName = '';
         pendingPrice = 0;
         continue;
@@ -748,10 +751,113 @@
     }]);
   }
 
+  function receiptTextFromBoxes(items) {
+    const boxes = items.filter((item) => item.text?.trim()).map(({ text, poly }) => {
+      if (!poly?.length || !poly.every(([x, y]) => Number.isFinite(x) && Number.isFinite(y))) return { text };
+      const xs = poly.map(([x]) => x);
+      const ys = poly.map(([, y]) => y);
+      const top = Math.min(...ys);
+      const bottom = Math.max(...ys);
+      return { text, left: Math.min(...xs), right: Math.max(...xs), center: (top + bottom) / 2, height: bottom - top };
+    });
+    if (boxes.some((box) => !box.height)) return boxes.map((box) => box.text).join('\n');
+
+    const rows = [];
+    for (const box of boxes.sort((left, right) => left.left - right.left || left.center - right.center)) {
+      // Anchor on the description column and attach the closest compatible
+      // fragment. A section heading should always stay on its own row.
+      let nearest = null;
+      let distance = Infinity;
+      if (!RECEIPT_CATEGORY_HEADER.test(box.text.trim())) {
+        for (const row of rows) {
+          const gap = Math.abs(box.center - row.anchor.center);
+          const previous = row.parts.at(-1);
+          const allowedOverlap = Math.min(previous.right - previous.left, box.right - box.left) * 0.2;
+          if (row.category || gap >= distance || gap > Math.min(box.height, row.anchor.height) * 0.7
+            || box.left < previous.right - allowedOverlap) continue;
+          nearest = row;
+          distance = gap;
+        }
+      }
+      if (nearest) nearest.parts.push(box);
+      else rows.push({ anchor: box, parts: [box], category: RECEIPT_CATEGORY_HEADER.test(box.text.trim()) });
+    }
+    return rows.sort((left, right) => left.anchor.center - right.anchor.center || left.anchor.left - right.anchor.left)
+      .map(({ parts }) => parts.map((box) => box.text).join(' ')).join('\n');
+  }
+
+  function longestPaperRun(counts, minimum) {
+    let best = null;
+    let start = 0;
+    for (let index = 0; index <= counts.length; index += 1) {
+      if (counts[index] > minimum) continue;
+      if (index > start && (!best || index - start > best.end - best.start + 1)) {
+        best = { start, end: index - 1 };
+      }
+      start = index + 1;
+    }
+    return best;
+  }
+
+  function paperBounds(mask, width, height) {
+    const columnCounts = new Uint32Array(width);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) columnCounts[x] += mask[y * width + x];
+    }
+    const horizontalRun = longestPaperRun(columnCounts, height * 0.35);
+    if (!horizontalRun) return null;
+    const span = horizontalRun.end - horizontalRun.start + 1;
+    if (span < width * 0.12) return null;
+    const rowCounts = new Uint32Array(height);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = horizontalRun.start; x <= horizontalRun.end; x += 1) {
+        rowCounts[y] += mask[y * width + x];
+      }
+    }
+    const verticalRun = longestPaperRun(rowCounts, span * 0.2);
+    if (!verticalRun || verticalRun.end - verticalRun.start + 1 < height * 0.15) return null;
+    return { horizontalRun, verticalRun };
+  }
+
+  function findReceiptPhotoBounds(pixels, width, height) {
+    const brightPaper = new Uint8Array(width * height);
+    const shadedPaper = new Uint8Array(brightPaper.length);
+    for (let pixel = 0; pixel < brightPaper.length; pixel += 1) {
+      const index = pixel * 4;
+      const red = pixels[index];
+      const green = pixels[index + 1];
+      const blue = pixels[index + 2];
+      const brightness = (red + green + blue) / 3;
+      const chroma = Math.max(red, green, blue) - Math.min(red, green, blue);
+      brightPaper[pixel] = brightness > 130 && chroma < 28;
+      shadedPaper[pixel] = brightness > 100 && chroma < 50;
+    }
+    const bright = paperBounds(brightPaper, width, height);
+    const shaded = paperBounds(shadedPaper, width, height);
+    if (!shaded) return bright;
+
+    // Prefer a wider sheet only when the softer color limits recover the
+    // bright region without expanding into most of the photo background.
+    const shadedWidth = shaded.horizontalRun.end - shaded.horizontalRun.start + 1;
+    if (shadedWidth > width * 0.9) return bright;
+    if (!bright) return { ...shaded, shaded: true };
+    const brightWidth = bright.horizontalRun.end - bright.horizontalRun.start + 1;
+    const margin = height * 0.05;
+    if (shadedWidth >= brightWidth * 1.25
+      && shaded.horizontalRun.start <= bright.horizontalRun.start
+      && shaded.horizontalRun.end >= bright.horizontalRun.end
+      && shaded.verticalRun.start <= bright.verticalRun.start + margin
+      && shaded.verticalRun.end >= bright.verticalRun.end - margin) {
+      return { ...shaded, shaded: true };
+    }
+    return bright;
+  }
+
   root.BillBasketReceiptIntelligence = Object.freeze({
     STORE_PROFILES,
     STARTER_PRODUCTS,
     enrichReceipt,
+    findReceiptPhotoBounds,
     identifyStore,
     learnProduct,
     matchProduct,
@@ -759,6 +865,7 @@
     normalizeAlias,
     normalizeProductLibrary,
     parseOcrLineItems,
+    receiptTextFromBoxes,
     reconcileReceipt,
     retainItemsWithUncertainTotal,
     similarity
