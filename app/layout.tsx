@@ -3,7 +3,7 @@ import Script from "next/script";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Bill Basket — Shared bills, finally clear",
+  title: "Bill Basket — Household receipts and bills",
   description:
     "Private household receipts, recurring bills, basket splits, and payment tracking.",
   applicationName: "BILL BASKET",
@@ -19,7 +19,7 @@ export const metadata: Metadata = {
     title: "BILL BASKET",
   },
   other: {
-    "theme-color": "#123c31",
+    "theme-color": "#faf8f5",
   },
 };
 
@@ -27,7 +27,7 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#123c31",
+  themeColor: "#faf8f5",
 };
 
 export default function RootLayout({
@@ -48,7 +48,7 @@ export default function RootLayout({
         <script src="/assets/vendor/heic-to.js" defer />
         <script src="/assets/vendor/paddleocr.js" defer />
         <script src="/receipt-intelligence.js?v=18" defer />
-        <script src="/app.js?v=receipt-camera-5" defer />
+        <script src="/app.js?v=calm-workspace-1" defer />
       </head>
       <body>{children}</body>
     </html>

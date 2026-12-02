@@ -1,7 +1,10 @@
-const CACHE_NAME = 'bill-basket-assets-v43';
+const CACHE_NAME = 'bill-basket-assets-v44';
 const APP_SHELL = [
   './receipt-intelligence.js?v=18',
-  './app.js?v=receipt-camera-5',
+  './app.js?v=calm-workspace-1',
+  './receipt-allocation.mjs?v=1',
+  './retailer-products.mjs?v=1',
+  './assets/bill-basket-tote.png',
   './theme-init.js',
   './invite-link.js?v=1',
   './assets/fonts/dm-sans-latin.woff2',

@@ -62,143 +62,76 @@
   </svg>
 
   <div class="app-shell">
-    <aside class="sidebar" id="sidebar">
-      <a class="brand" href="#" data-view-link="dashboard" aria-label="Bill Basket home">
-        <span class="brand-mark"><svg><use href="#i-basket"></use></svg></span>
-        <span>Bill Basket</span>
-      </a>
-
-      <nav class="main-nav" aria-label="Main navigation">
-        <p class="nav-eyebrow">Workspace</p>
-        <button class="nav-item is-active" data-view-link="dashboard">
-          <svg><use href="#i-home"></use></svg><span>Overview</span>
-        </button>
-        <button class="nav-item" data-view-link="calendar">
-          <svg><use href="#i-calendar"></use></svg><span>Bill calendar</span>
-        </button>
-        <button class="nav-item" data-view-link="recurring">
-          <svg><use href="#i-repeat"></use></svg><span>Recurring bills</span>
-        </button>
-        <button class="nav-item" data-view-link="receipts">
-          <svg><use href="#i-receipt"></use></svg><span>All receipts</span>
-        </button>
-      </nav>
-
-      <div class="sidebar-spacer"></div>
-
-      <div class="privacy-card">
-        <span class="privacy-icon"><svg><use href="#i-lock"></use></svg></span>
-        <div>
-          <strong>Invite-only household</strong>
-          <p>Synced privately between signed-in household members.</p>
-          <button class="privacy-clear" type="button" data-action="clear-workspace">Clear workspace</button>
-          <button class="privacy-install" id="install-app-button" type="button" data-action="install-app">Install app</button>
-          <form class="sign-out-mobile" method="post" action="/api/auth/signout"><button class="privacy-install" type="submit">Sign out</button></form>
-        </div>
-      </div>
-
-      <div class="household-card">
-        <div class="avatar-stack" id="household-avatars" aria-hidden="true"></div>
-        <div>
-          <strong>Our household</strong>
-          <p id="household-summary">4 baskets · 1 shared budget</p>
-        </div>
-        <button class="icon-button subtle" data-action="manage-people" aria-label="Manage people and baskets" title="Manage people"><svg><use href="#i-users"></use></svg></button>
-      </div>
-    </aside>
-
     <main class="main-content">
-      <header class="topbar">
-        <button class="icon-button mobile-menu" id="menu-button" aria-label="Open navigation"><svg><use href="#i-menu"></use></svg></button>
-        <div class="page-context">
-          <p id="today-label">Sunday, November 29</p>
-          <span>Shared expenses, made simple</span>
-        </div>
-        <div class="topbar-actions">
-          <button class="theme-toggle" id="theme-toggle" type="button" data-action="cycle-theme" aria-label="Theme: Auto. Switch to light mode." title="Theme: Auto">
-            <svg aria-hidden="true"><use href="#i-auto-theme"></use></svg>
-            <span class="theme-toggle-label">Auto</span>
-          </button>
-          <span class="sync-status" id="sync-status" data-state="connecting" role="status" aria-live="polite">Connecting…</span>
-          <button class="button button-ghost hide-small" data-action="open-upload">
-            <svg><use href="#i-camera"></use></svg>
-            Scan receipt
-          </button>
-          <button class="button button-primary" data-action="open-upload">
-            <svg><use href="#i-plus"></use></svg>
-            Add receipt
-          </button>
-          <button class="profile-button" type="button" data-action="manage-people" aria-label="Manage people and invites" title="Manage people and invites">H</button>
-          <form class="sign-out-desktop" method="post" action="/api/auth/signout"><button class="button button-outline" type="submit">Sign out</button></form>
+      <header class="calm-header">
+        <a class="brand calm-brand" href="#" data-view-link="dashboard" aria-label="Bill Basket home">
+          <img src="/assets/bill-basket-tote.png" alt="" width="58" height="58"><span>Bill Basket</span>
+        </a>
+        <nav class="calm-nav" aria-label="Main navigation">
+          <button class="nav-item is-active" data-view-link="dashboard" aria-current="page"><svg><use href="#i-receipt"></use></svg>Receipts</button>
+          <button class="nav-item" data-view-link="balances"><svg><use href="#i-basket"></use></svg>Balances</button>
+          <button class="nav-item" data-view-link="calendar"><svg><use href="#i-calendar"></use></svg>Planner</button>
+        </nav>
+        <div class="calm-header-actions">
+          <button class="button button-primary" data-action="open-upload"><svg><use href="#i-plus"></use></svg> Add receipt</button>
+          <details class="account-menu" id="account-menu">
+            <summary class="icon-button" aria-label="Account and settings"><svg><use href="#i-more"></use></svg></summary>
+            <div class="account-menu-panel">
+              <span id="sync-status" class="sync-status" data-state="connecting" role="status">Connecting…</span>
+              <button class="button button-outline" data-action="manage-people" aria-label="Manage people and invites">People &amp; invites</button>
+              <button class="theme-toggle" id="theme-toggle" type="button" data-action="cycle-theme" aria-label="Theme: Auto. Switch to light mode." title="Theme: Auto"><svg aria-hidden="true"><use href="#i-auto-theme"></use></svg><span class="theme-toggle-label">Auto</span></button>
+              <button class="button button-outline" id="install-app-button" type="button" data-action="install-app">Install app</button>
+              <form method="post" action="/api/auth/signout"><button class="button button-outline" type="submit">Sign out</button></form>
+              <button class="privacy-clear" type="button" data-action="clear-workspace">Clear workspace</button>
+            </div>
+          </details>
         </div>
       </header>
-
       <div class="view-container">
         <section class="view is-active" id="dashboard-view" aria-labelledby="dashboard-title">
-          <div class="page-heading">
-            <div>
-              <span class="eyebrow-pill"><svg><use href="#i-sparkles"></use></svg> Smart receipt splitting</span>
-              <h1 id="dashboard-title">Shared bills,<br><em>finally clear.</em></h1>
-              <p>Scan receipts, add repeating bills, and always know who owes what.</p>
+          <div class="calm-period">
+            <div class="calm-household">
+              <button class="button button-outline" data-action="manage-people"><svg><use href="#i-users"></use></svg> Our household</button>
+              <div class="avatar-stack" id="household-avatars" aria-label="Household members"></div>
             </div>
-            <div class="heading-actions">
-              <button class="button button-outline" data-action="open-upload">
-                <svg><use href="#i-upload"></use></svg>
-                Upload a bill
-              </button>
+            <div class="calm-month">
+              <button class="icon-button" data-action="prev-month" aria-label="Previous month"><svg><use href="#i-chevron-left"></use></svg></button>
+              <h1 id="dashboard-title">Receipts</h1>
+              <button class="icon-button" data-action="next-month" aria-label="Next month"><svg><use href="#i-chevron-right"></use></svg></button>
+            </div>
+            <div class="calm-total"><span>Receipts total</span> <strong id="month-total">$0.00</strong><small id="month-summary-meta"></small></div>
+          </div>
+          <div class="calm-workspace">
+            <div class="workspace-list-column">
+              <section class="calm-card recent-card" aria-labelledby="recent-heading">
+                <header class="calm-card-header">
+                  <h2 id="recent-heading" tabindex="-1">Recent receipts</h2>
+                  <label class="search-field"><span class="sr-only">Search receipts</span><input id="dashboard-receipt-search" type="search" placeholder="Search receipts" autocomplete="off"></label>
+                </header>
+                <div id="dashboard-receipt-list"></div>
+                <footer class="calm-list-footer"><span id="dashboard-receipt-count"></span><button class="text-button" data-view-link="receipts">All receipts</button></footer>
+                <button class="calm-file-drop" id="workspace-file-drop" data-action="open-upload"><svg><use href="#i-upload"></use></svg> Drop a photo or PDF, or choose a file</button>
+              </section>
+              <section class="calm-card" id="recurring-strip" aria-label="Due soon"></section>
+            </div>
+            <div class="workspace-detail-column">
+              <section class="workspace-section" id="receipt-workspace" aria-label="Receipt details"></section>
             </div>
           </div>
-
-          <section class="month-summary" aria-label="This month at a glance">
-            <div class="summary-lead">
-              <div class="summary-label-row">
-                <span class="summary-icon"><svg><use href="#i-receipt"></use></svg></span>
-                <span>November at a glance</span>
-              </div>
-              <div class="summary-total-row">
-                <strong id="month-total">$0.00</strong>
-                <span class="trend-chip">Shared spend</span>
-              </div>
-              <p id="month-summary-meta">Across 0 receipts</p>
-            </div>
-            <div class="summary-members" id="summary-members"></div>
-          </section>
-
-          <section class="upload-strip" id="upload-strip">
-            <div class="upload-visual">
-              <span class="mini-receipt"><i></i><i></i><i></i><b>$</b></span>
-              <span class="scan-line"></span>
-            </div>
-            <div class="upload-copy">
-              <strong>Add this week's receipts</strong>
-              <p>Drop a photo or PDF screenshot. We'll pull out the items and prices.</p>
-            </div>
-            <button class="button button-dark" data-action="open-upload">
-              <svg><use href="#i-upload"></use></svg>
-              Choose file
-            </button>
-          </section>
-
-          <section class="recurring-strip" id="recurring-strip" aria-label="Recurring bills this month"></section>
-          <section class="monthly-reminders-card" id="monthly-reminders-section" aria-label="Monthly email reminders"></section>
-
-          <section class="workspace-section" id="receipt-workspace" aria-live="polite"></section>
-
-          <div class="section-heading basket-heading">
-            <div>
-              <span class="section-kicker">Sort & confirm</span>
-              <h2>Your baskets</h2>
-            </div>
+          <section class="calm-card assignment-tray" id="assignment-tray" aria-label="Basket destinations"></section>
+          <div id="assignment-announcement" class="sr-only" role="status"></div>
+          <details class="calm-card basket-details" id="basket-details" hidden>
+            <summary>Your baskets</summary>
             <div class="basket-legend" id="basket-legend" aria-label="Basket colors"></div>
-          </div>
-          <section class="basket-grid" id="basket-grid" aria-label="Household baskets"></section>
+            <section class="basket-grid" id="basket-grid" aria-label="Household baskets"></section>
+          </details>
 
           <section class="insight-card expense-insight">
             <header class="insight-head">
               <div>
                 <span class="section-kicker">Spending trend</span>
                 <h2>House &amp; people over time</h2>
-                <p>Monthly totals from receipts and recurring bills, split by basket.</p>
+                <p>Monthly receipt allocations and paid recurring bills by basket.</p>
               </div>
               <div class="chart-legend" id="dashboard-expense-chart-legend"></div>
             </header>
@@ -218,14 +151,15 @@
           </section>
         </section>
 
+        <section class="view" id="balances-view" aria-labelledby="balances-title">
+          <div class="calm-page-heading"><h1 id="balances-title">Balances</h1><p id="balances-period"></p></div>
+          <section class="calm-card" id="balance-summary" aria-label="Receipt balances"></section>
+        </section>
+
         <section class="view" id="calendar-view" aria-labelledby="calendar-title">
-          <div class="page-heading compact-heading">
-            <div>
-              <span class="eyebrow-pill"><svg><use href="#i-calendar"></use></svg> Bill calendar</span>
-              <h1 id="calendar-title">Every bill,<br><em>right on time.</em></h1>
-              <p>See receipts and recurring charges, when they happen, and how they are split.</p>
-            </div>
-            <button class="button button-primary" data-action="open-upload"><svg><use href="#i-plus"></use></svg> Add receipt</button>
+          <div class="calm-page-heading">
+            <h1 id="calendar-title">Planner</h1>
+            <button class="button button-outline" data-view-link="recurring"><svg><use href="#i-repeat"></use></svg> Recurring bills</button>
           </div>
           <div class="calendar-layout">
             <section class="calendar-card">
@@ -251,12 +185,13 @@
             </section>
             <aside class="day-panel" id="day-panel"></aside>
           </div>
+          <section class="monthly-reminders-card" id="monthly-reminders-section" aria-label="Monthly email reminders"></section>
           <section class="insight-card expense-insight">
             <header class="insight-head">
               <div>
                 <span class="section-kicker">Spending trend</span>
                 <h2>House &amp; people over time</h2>
-                <p>Monthly totals from receipts and recurring bills, split by basket.</p>
+                <p>Monthly receipt allocations and paid recurring bills by basket.</p>
               </div>
               <div class="chart-legend" id="expense-chart-legend"></div>
             </header>
@@ -265,13 +200,10 @@
         </section>
 
         <section class="view" id="recurring-view" aria-labelledby="recurring-title">
-          <div class="page-heading compact-heading">
-            <div>
-              <span class="eyebrow-pill"><svg><use href="#i-repeat"></use></svg> Recurring bills</span>
-              <h1 id="recurring-title">The bills that repeat,<br><em>without the surprise.</em></h1>
-              <p>Add rent, utilities, internet, parking, and subscriptions once. They will show up automatically.</p>
-            </div>
-            <button class="button button-primary" data-action="open-recurring"><svg><use href="#i-plus"></use></svg> Add recurring bill</button>
+          <div class="calm-page-heading">
+            <h1 id="recurring-title">Recurring bills</h1>
+            <div><button class="button button-outline" data-view-link="calendar">Planner</button>
+            <button class="button button-primary" data-action="open-recurring"><svg><use href="#i-plus"></use></svg> Add recurring bill</button></div>
           </div>
           <section class="recurring-summary-grid" id="recurring-summary" aria-label="Recurring bill summary"></section>
           <section class="template-section">
@@ -308,14 +240,7 @@
         </section>
 
         <section class="view" id="receipts-view" aria-labelledby="receipts-title">
-          <div class="page-heading compact-heading">
-            <div>
-              <span class="eyebrow-pill"><svg><use href="#i-receipt"></use></svg> Receipt library</span>
-              <h1 id="receipts-title">All your bills,<br><em>one tidy place.</em></h1>
-              <p>Search, reopen, and check any split whenever you need it.</p>
-            </div>
-            <button class="button button-primary" data-action="open-upload"><svg><use href="#i-upload"></use></svg> Upload receipt</button>
-          </div>
+          <div class="calm-page-heading"><h1 id="receipts-title">All receipts</h1><button class="button button-outline" data-view-link="dashboard">Recent receipts</button></div>
           <section class="library-toolbar">
             <label class="search-field">
               <svg><use href="#i-receipt"></use></svg>
@@ -586,11 +511,18 @@
         <button class="icon-button modal-close" value="cancel" aria-label="Close"><svg><use href="#i-x"></use></svg></button>
       </header>
       <div class="item-editor">
-        <label class="item-photo-editor" for="item-photo-input">
-          <input id="item-photo-input" type="file" accept="image/*" hidden>
-          <img id="item-photo-preview" alt="Product photo">
-          <span><svg><use href="#i-image"></use></svg> Change photo</span>
-        </label>
+        <div class="item-photo-column">
+          <label class="item-photo-editor" for="item-photo-input">
+            <input id="item-photo-input" type="file" accept="image/*" hidden>
+            <img id="item-photo-preview" alt="Product photo">
+            <span><svg><use href="#i-image"></use></svg> Change photo</span>
+          </label>
+          <div id="item-catalog-suggestion" class="item-catalog-suggestion" hidden>
+            <strong id="item-catalog-name"></strong>
+            <a id="item-catalog-link" target="_blank" rel="noopener noreferrer">View store listing</a>
+            <button class="button button-outline" type="button" data-action="confirm-retail-product">Use this product</button>
+          </div>
+        </div>
         <div class="item-fields">
           <label>Item name<input id="item-name-input" type="text" maxlength="80" required></label>
           <div class="field-row">
@@ -630,7 +562,6 @@
   </dialog>
 
   <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
-  <div class="mobile-scrim" id="mobile-scrim"></div>
 
   <!-- BILL_BASKET_SHELL_END -->
 </body>

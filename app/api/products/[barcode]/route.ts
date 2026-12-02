@@ -1,3 +1,4 @@
+import { retailerProductByBarcode } from "../../../../public/retailer-products.mjs";
 import { getHouseholdUser } from "../../../account-auth";
 
 export const dynamic = "force-dynamic";
@@ -29,6 +30,16 @@ export async function GET(_request: Request, context: { params: Promise<{ barcod
   if (!await getHouseholdUser()) return json({ error: "Household access required." }, 401);
   const { barcode } = await context.params;
   if (!BARCODE_PATTERN.test(barcode)) return json({ error: "Enter an 8–14 digit barcode." }, 400);
+
+  const retailProduct = retailerProductByBarcode(barcode);
+  if (retailProduct) return json({
+    found: true,
+    barcode,
+    productName: retailProduct.name,
+    category: retailProduct.category,
+    image: `/api/products/${barcode}/image`,
+    source: "Sprouts Farmers Market",
+  });
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 6000);
