@@ -5532,7 +5532,7 @@ html[data-theme='dark'] body:has([data-household-app]) {
   min-height: 65px;
 }
 .calm-receipt-row:hover, .calm-receipt-row.is-selected { background: var(--workspace-selection); border-color: var(--workspace-accent); border-radius: 11px; }
-.calm-receipt-row[draggable='true'] { cursor: grab; }
+.calm-receipt-row[data-drag-receipt] { cursor: grab; }
 .calm-row-icon { display: grid; place-items: center; width: 40px; height: 40px; background: var(--workspace-icon); border-radius: 10px; }
 .calm-row-copy { min-width: 0; }
 .calm-row-copy strong, .calm-row-copy small { display: block; overflow-wrap: anywhere; }
@@ -5577,7 +5577,6 @@ html[data-theme='dark'] body:has([data-household-app]) {
 .calm-receipt-detail .workspace-actions small { display: block; color: var(--ink-soft); }
 .calm-receipt-detail .workspace-action-buttons { flex-wrap: wrap; justify-content: flex-end; }
 .assignment-tray { margin: 14px 0; z-index: 5; }
-.assignment-drag-active .assignment-tray { position: sticky; bottom: 8px; box-shadow: var(--shadow-md); }
 .tray-targets { display: flex; flex-wrap: wrap; gap: 8px; }
 .tray-target {
   min-height: 48px; padding: 6px 10px; text-align: left; color: var(--ink); border: 1px solid var(--line);
@@ -5585,7 +5584,6 @@ html[data-theme='dark'] body:has([data-household-app]) {
 }
 .tray-target > span { overflow-wrap: anywhere; }
 .tray-target strong { margin-inline-start: auto; }
-.assignment-drag-active .tray-target:disabled { opacity: 1; }
 .tray-target.is-drop-target { border-color: var(--workspace-accent); outline: 2px solid var(--workspace-accent); background: var(--workspace-selection); }
 .calm-member-dot { display: grid; width: 27px; height: 27px; place-items: center; border-radius: 50%; flex: none; font-weight: 700; }
 .basket-details { margin-bottom: 14px; }
@@ -5643,7 +5641,6 @@ html[data-theme='dark'] body:has([data-household-app]) {
   .receipt-detail-tools > .button { justify-self: start; }
   .receipt-photo-tools { justify-content: flex-end; }
   .assignment-tray { padding: 10px; }
-  .assignment-drag-active .assignment-tray { bottom: calc(56px + env(safe-area-inset-bottom)); }
   #dashboard-view:not(.has-active-receipt) .assignment-tray { display: none; }
 }
 
@@ -5661,4 +5658,60 @@ html[data-theme='dark'] body:has([data-household-app]) {
     z-index: 3;
   }
   .calm-receipt-detail:not(.is-processing) { overflow: visible; }
+}
+
+[data-drag-item], [data-drag-receipt] { user-select: none; }
+.receipt-drag-handle { position: relative; cursor: grab; touch-action: none; -webkit-touch-callout: none; }
+.receipt-drag-handle img { -webkit-user-drag: none; }
+.drag-grip {
+  position: absolute;
+  inset: auto 1px 1px auto;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  pointer-events: none;
+}
+.drag-grip svg { width: 13px; height: 13px; }
+.assignment-drag-active,
+.assignment-drag-active .receipt-drag-handle { cursor: grabbing; }
+.assignment-drag-active .is-dragging { opacity: .55; }
+.assignment-drag-dock {
+  position: fixed;
+  z-index: 30;
+  inset: auto 12px max(12px, env(safe-area-inset-bottom));
+  width: min(calc(100% - 24px), 720px);
+  margin-inline: auto;
+  box-shadow: var(--shadow-md);
+}
+.assignment-drag-dock h2 { font-size: 16px; margin: 0 0 10px; }
+.assignment-drag-dock .tray-targets { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(135px, 100%), 1fr)); }
+.assignment-drag-dock .tray-target { justify-content: center; min-height: 48px; }
+.assignment-drag-active [data-drop-basket].is-drop-target {
+  outline: 2px solid var(--workspace-accent);
+  outline-offset: -2px;
+  background: var(--workspace-selection);
+}
+.assignment-drag-preview {
+  position: fixed;
+  z-index: 31;
+  top: 0;
+  left: 0;
+  max-width: min(240px, calc(100vw - 16px));
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-md);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+@media (max-width: 720px) {
+  .assignment-drag-dock { bottom: calc(60px + env(safe-area-inset-bottom)); }
 }
