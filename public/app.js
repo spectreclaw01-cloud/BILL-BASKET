@@ -1,6 +1,9 @@
 (() => {
   'use strict';
 
+  const householdApp = document.querySelector('[data-household-app]');
+  if (!householdApp) return;
+
   const DOMPurify = window.DOMPurify;
   const ReceiptIntelligence = window.BillBasketReceiptIntelligence;
   const PURIFY_CONFIG = Object.freeze({
@@ -14,8 +17,10 @@
     throw new Error('Receipt intelligence unavailable.');
   }
 
-  const STORAGE_KEY = 'billBasketState.v3';
-  const MEDIA_DB = 'billBasketMedia.v3';
+  const householdSuffix = householdApp.dataset.householdId === 'primary'
+    ? '' : `.${householdApp.dataset.householdId}`;
+  const STORAGE_KEY = `billBasketState.v3${householdSuffix}`;
+  const MEDIA_DB = `billBasketMedia.v3${householdSuffix}`;
   const MEDIA_STORE = 'receiptImages';
   const RECEIPT_PLACEHOLDER_IMAGE = 'assets/receipt-placeholder.svg';
   const PRODUCT_PLACEHOLDER_IMAGE = 'assets/product-placeholder.svg';
@@ -28,7 +33,17 @@
   const GMAIL_STATUS_ENDPOINT = '/api/gmail/status';
   const GMAIL_SEND_ENDPOINT = '/api/gmail/send';
   const LEGACY_BASKET_IDS = Object.fromEntries([['YWx5c2U=', 'person-a'], ['c2ViYXM=', 'person-b']]);
-  const syncRuntime = { revision: 0, ready: false, saving: false, dirty: false, saveTimer: null, pollTimer: null, user: null };
+  const syncRuntime = {
+    revision: 0,
+    ready: false,
+    saving: false,
+    dirty: false,
+    saveTimer: null,
+    pollTimer: null,
+    user: null,
+    identityPrompted: false,
+    claimingIdentity: false
+  };
   const gmailRuntime = { loading: true, configured: false, connected: false, senderEmail: '', connectedAt: '', lastError: '' };
   const THEME_KEY = 'billBasketTheme.v1';
   const THEME_MODES = ['auto', 'light', 'dark'];
@@ -629,6 +644,35 @@
     el.title = title;
   }
 
+  function setSignedInUser(user) {
+    if (!user || typeof user !== 'object') return;
+    syncRuntime.user = {
+      email: String(user.email || ''),
+      name: String(user.name || user.email || ''),
+      memberId: user.memberId ? normalizeBasketId(user.memberId) : null,
+      linkedMemberIds: Array.isArray(user.linkedMemberIds)
+        ? user.linkedMemberIds.map(normalizeBasketId).filter(Boolean)
+        : []
+    };
+    if (syncRuntime.user.memberId) syncRuntime.identityPrompted = true;
+  }
+
+  function linkedMemberIds() {
+    return new Set(syncRuntime.user?.linkedMemberIds || []);
+  }
+
+  function maybePromptIdentityLink() {
+    if (householdApp.dataset.householdApp !== 'owner' || !syncRuntime.ready || syncRuntime.identityPrompted || syncRuntime.user?.memberId) return;
+    const linked = linkedMemberIds();
+    const available = state.members.filter((member) => member.role !== 'house' && !linked.has(member.id));
+    if (!available.length) return;
+    syncRuntime.identityPrompted = true;
+    window.setTimeout(() => {
+      openPeopleEditor();
+      toast('Choose your basket once. Your verified sign-in email will be attached automatically.', 'success');
+    }, 250);
+  }
+
   async function requestSharedState(since = 0) {
     const response = await fetch(`${SYNC_ENDPOINT}${since ? `?since=${encodeURIComponent(since)}` : ''}`, {
       credentials: 'same-origin',
@@ -645,12 +689,13 @@
     if (!syncRuntime.ready || syncRuntime.saving || (!force && (syncRuntime.dirty || document.hidden || state.ocr))) return;
     try {
       const payload = await requestSharedState(syncRuntime.revision);
+      setSignedInUser(payload.user);
       if (payload.unchanged) return;
       syncRuntime.revision = Number(payload.revision) || syncRuntime.revision;
-      syncRuntime.user = payload.user || syncRuntime.user;
       applySharedState(payload.state);
       renderAll();
       hydrateReceiptImages();
+      maybePromptIdentityLink();
     } catch (error) {
       setSyncStatus('Offline — using saved copy', 'offline', error.message || '');
     }
@@ -673,6 +718,7 @@
       const payload = await response.json().catch(() => ({}));
       if (response.status === 409) {
         syncRuntime.revision = Number(payload.revision) || syncRuntime.revision;
+        setSignedInUser(payload.user);
         applySharedState(payload.state);
         renderAll();
         hydrateReceiptImages();
@@ -682,7 +728,7 @@
       }
       if (!response.ok) throw new Error(payload.error || 'Could not save shared changes.');
       syncRuntime.revision = Number(payload.revision) || syncRuntime.revision;
-      syncRuntime.user = payload.user || syncRuntime.user;
+      setSignedInUser(payload.user);
       setSyncStatus('Synced', 'synced');
     } catch (error) {
       syncRuntime.dirty = true;
@@ -709,13 +755,13 @@
     try {
       const payload = await requestSharedState();
       syncRuntime.revision = Number(payload.revision) || 1;
-      syncRuntime.user = payload.user || null;
+      setSignedInUser(payload.user);
       const localShared = sharedSnapshot();
       if (hasSharedData(payload.state)) {
         applySharedState(payload.state);
         renderAll();
         hydrateReceiptImages();
-      } else if (hasSharedData(localShared)) {
+      } else if (householdApp.dataset.householdApp === 'owner' && hasSharedData(localShared)) {
         syncRuntime.ready = true;
         await pushSharedState();
       } else {
@@ -726,8 +772,37 @@
       setSyncStatus('Synced', 'synced');
       clearInterval(syncRuntime.pollTimer);
       syncRuntime.pollTimer = setInterval(() => pullSharedState(), 5000);
+      maybePromptIdentityLink();
     } catch (error) {
       setSyncStatus('Offline — using saved copy', 'offline', error.message || '');
+    }
+  }
+
+  async function claimMemberIdentity(memberId) {
+    const normalizedMemberId = normalizeBasketId(memberId);
+    if (!normalizedMemberId || syncRuntime.claimingIdentity) return;
+    syncRuntime.claimingIdentity = true;
+    try {
+      const response = await fetch(SYNC_ENDPOINT, {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ memberId: normalizedMemberId })
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error || 'Could not link this account.');
+      syncRuntime.revision = Number(payload.revision) || syncRuntime.revision;
+      setSignedInUser(payload.user);
+      applySharedState(payload.state);
+      renderAll();
+      peopleDraft = BASKETS.map((member) => ({ ...member }));
+      renderPeopleEditor();
+      toast(`Account linked to ${basketLabel(normalizedMemberId)}. Your sign-in email is now used for reminders.`, 'success');
+    } catch (error) {
+      toast(error?.message || 'Could not link this account.', 'error');
+    } finally {
+      syncRuntime.claimingIdentity = false;
     }
   }
 
@@ -2307,19 +2382,91 @@
   function renderPeopleEditor() {
     const container = $('#people-editor');
     if (!container || !peopleDraft) return;
-    container.innerHTML = DOMPurify.sanitize(peopleDraft.map((member, index) => `
-      <div class="person-edit-row" data-person-index="${index}">
-        <span class="basket-avatar" style="--member-color:${safeCssColor(member.color)};--member-soft:${safeCssColor(member.soft, '#e4f3ed')}">${escapeHtml((member.name || '?').charAt(0).toUpperCase())}</span>
-        <div class="person-edit-fields">
-          <label>Name<input data-person-field="name" data-person-index="${index}" type="text" maxlength="32" value="${escapeHtml(member.name || '')}" placeholder="Name"></label>
-          <label>Email <span class="optional-label">Optional</span><input data-person-field="email" data-person-index="${index}" type="email" maxlength="120" value="${escapeHtml(member.email || '')}" placeholder="name@example.com"></label>
-        </div>
-        ${member.id === 'house' ? '<span class="person-role">Shared basket</span>' : `<button class="icon-button person-remove" type="button" data-action="remove-person" data-person-index="${index}" aria-label="Remove ${escapeHtml(member.name || 'person')}">${icon('trash')}</button>`}
-      </div>`).join(''), PURIFY_CONFIG);
+    const linked = linkedMemberIds();
+    const currentMemberId = syncRuntime.user?.memberId || null;
+    container.innerHTML = DOMPurify.sanitize(peopleDraft.map((member, index) => {
+      const isHouse = member.id === 'house';
+      const isLinked = linked.has(member.id);
+      const isCurrent = currentMemberId === member.id;
+      const canClaim = householdApp.dataset.householdApp === 'owner' && !isHouse && !currentMemberId && !isLinked;
+      const accountField = isHouse
+        ? '<div class="person-account-note">No account or email — shared expenses only</div>'
+        : isLinked
+          ? `<label>Email <span class="optional-label">${isCurrent ? 'Your verified account' : 'From sign-in'}</span><input type="email" value="${escapeHtml(member.email || '')}" readonly aria-readonly="true"></label>`
+          : `<div class="person-account-note"><span>Email is added when this person joins.</span>${canClaim ? `<button class="button button-outline person-claim" type="button" data-action="claim-member" data-member-id="${escapeHtml(member.id)}">This is me</button>` : ''}</div>`;
+      const trailing = isHouse
+        ? '<span class="person-role">Shared basket</span>'
+        : isLinked
+          ? `<span class="person-role">${isCurrent ? 'You' : 'Account linked'}</span>`
+          : `<button class="icon-button person-remove" type="button" data-action="remove-person" data-person-index="${index}" aria-label="Remove ${escapeHtml(member.name || 'person')}">${icon('trash')}</button>`;
+      return `
+        <div class="person-edit-row" data-person-index="${index}">
+          <span class="basket-avatar" style="--member-color:${safeCssColor(member.color)};--member-soft:${safeCssColor(member.soft, '#e4f3ed')}">${escapeHtml((member.name || '?').charAt(0).toUpperCase())}</span>
+          <div class="person-edit-fields">
+            <label>Name<input data-person-field="name" data-person-index="${index}" type="text" maxlength="32" value="${escapeHtml(member.name || '')}" placeholder="Name"></label>
+            ${accountField}
+          </div>
+          ${trailing}
+        </div>`;
+    }).join(''), PURIFY_CONFIG);
+    const inviteSettings = $('#household-invite-settings');
+    inviteSettings.hidden = householdApp.dataset.householdApp !== 'owner';
+    const inviteBasket = $('#household-invite-basket');
+    const selection = inviteBasket.value;
+    const available = state.members.filter((member) => member.role !== 'house' && member.id !== 'house' && !linked.has(member.id));
+    inviteBasket.replaceChildren(new Option('Choose a saved basket', ''), ...available.map((member) => new Option(member.name, member.id)));
+    if (available.some((member) => member.id === selection)) inviteBasket.value = selection;
+  }
+
+  async function createHouseholdInvite(button) {
+    const basket = $('#household-invite-basket');
+    const email = $('#household-invite-email');
+    const result = $('#household-invite-result');
+    result.textContent = '';
+    $('#household-invite-copy').hidden = true;
+    $('#household-invite-code').value = '';
+    if (!basket.value || !email.value.trim() || !email.reportValidity()) {
+      result.textContent = 'Choose a saved basket and enter the person’s Google sign-in email.';
+      return;
+    }
+    button.disabled = true;
+    try {
+      const response = await fetch('/api/invites', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ memberId: basket.value, email: email.value.trim() })
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || typeof payload.code !== 'string') throw new Error(payload.error || 'Could not create an invite.');
+      $('#household-invite-code').value = payload.code.match(/.{8}/g).join('-');
+      $('#household-invite-copy').hidden = false;
+      result.textContent = 'Share this code and the Bill Basket link with the invitee. The code expires in 48 hours.';
+    } catch (error) {
+      result.textContent = error.message || 'Could not create an invite.';
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function copyHouseholdInvite() {
+    const code = $('#household-invite-code');
+    if (!code.value) return;
+    try {
+      await navigator.clipboard.writeText(code.value);
+      $('#household-invite-result').textContent = 'Invite code copied. It expires in 48 hours.';
+    } catch {
+      code.focus();
+      code.select();
+      $('#household-invite-result').textContent = 'The code is selected. Copy it to share.';
+    }
   }
 
   function openPeopleEditor() {
     peopleDraft = BASKETS.map((member) => ({ ...member }));
+    $('#household-invite-email').value = '';
+    $('#household-invite-result').textContent = '';
+    $('#household-invite-code').value = '';
+    $('#household-invite-copy').hidden = true;
     renderPeopleEditor();
     const modal = $('#people-modal');
     if (!modal.open) modal.showModal();
@@ -2385,10 +2532,9 @@
     }
     state.members = cleaned;
     BASKETS = state.members.map((member, index) => ({ ...member, label: member.name, description: index === 0 || member.role === 'house' ? 'Shared home items' : `${member.name}’s items` }));
-    state.contactEmails = { ...(state.contactEmails || {}) };
-    state.members.forEach((member) => {
-      if (member.email) state.contactEmails[member.id] = member.email;
-    });
+    state.contactEmails = Object.fromEntries(
+      state.members.filter((member) => member.role !== 'house' && member.email).map((member) => [member.id, member.email])
+    );
     state.receipts.forEach((receipt) => {
       receipt.paymentStatus = { ...defaultPaymentStatus(), ...(receipt.paymentStatus || {}) };
     });
@@ -2433,6 +2579,11 @@
     };
   }
 
+  function memberEmail(personId) {
+    const member = state.members.find((entry) => entry.id === personId && entry.role !== 'house');
+    return String(member?.email || '').trim();
+  }
+
   function fillReminderFields(person = null) {
     const selectedPerson = person || $('#reminder-person-input').value;
     const draft = reminderMode === 'monthly'
@@ -2441,7 +2592,7 @@
         ? recurringNudgeDraft(selectedPerson, reminderChargeId, reminderOccurrenceDate)
         : reminderDraft(reminderBasketId, selectedPerson, reminderReceiptId, reminderMode);
     if (!draft) return;
-    $('#reminder-email-input').value = state.contactEmails?.[selectedPerson] || reminderScheduleFor(selectedPerson)?.email || '';
+    $('#reminder-email-input').value = memberEmail(selectedPerson);
     $('#reminder-subject-input').value = draft.subject;
     $('#reminder-message-input').value = draft.message;
     syncReminderScheduleControls(selectedPerson);
@@ -2548,15 +2699,14 @@
   }
 
   function saveReminderSchedule(person, email, day, markPrepared = false) {
-    state.contactEmails = { ...(state.contactEmails || {}), [person]: email };
-    const member = state.members.find((entry) => entry.id === person);
-    if (member && member.role !== 'house') member.email = email;
+    const verifiedEmail = memberEmail(person);
+    if (!verifiedEmail) return null;
     const existing = reminderScheduleFor(person);
     const schedule = {
       ...(existing || {}),
       id: existing?.id || reminderScheduleId || uid('reminder'),
       personId: person,
-      email,
+      email: verifiedEmail,
       dayOfMonth: day,
       active: true,
       lastPreparedMonth: markPrepared ? monthStartISO() : existing?.lastPreparedMonth || null,
@@ -2572,11 +2722,15 @@
   function persistReminderScheduleControls() {
     const person = $('#reminder-person-input')?.value;
     const repeat = Boolean($('#reminder-repeat-monthly')?.checked);
-    const email = $('#reminder-email-input')?.value.trim();
+    const email = memberEmail(person);
     const day = Number($('#reminder-day-input')?.value) || 1;
     if (!person) return;
     if (repeat) {
-      if (!email || !/^\S+@\S+\.\S+$/.test(email)) return;
+      if (!email || !/^\S+@\S+\.\S+$/.test(email)) {
+        $('#reminder-repeat-monthly').checked = false;
+        toast('This person needs to sign in before automatic email reminders can be enabled.', 'error');
+        return;
+      }
       saveReminderSchedule(person, email, day, false);
     } else {
       state.reminderSchedules = (state.reminderSchedules || []).filter((entry) => entry.personId !== person);
@@ -2587,17 +2741,14 @@
 
   async function sendReminderEmail() {
     const person = $('#reminder-person-input').value;
-    const email = $('#reminder-email-input').value.trim();
+    const email = memberEmail(person);
     const subject = $('#reminder-subject-input').value.trim();
     const message = $('#reminder-message-input').value.trim();
     if (!email || !/^\S+@\S+\.\S+$/.test(email)) {
-      $('#reminder-email-input').focus();
-      toast('Enter a valid email address first.', 'error');
+      toast('This person needs to accept the invite and sign in before email reminders can be sent.', 'error');
       return;
     }
-    state.contactEmails = { ...(state.contactEmails || {}), [person]: email };
-    const member = state.members.find((entry) => entry.id === person);
-    if (member) member.email = email;
+    $('#reminder-email-input').value = email;
     const repeatMonthly = Boolean($('#reminder-repeat-monthly')?.checked);
     const reminderDay = Number($('#reminder-day-input')?.value) || Math.min(28, parseLocalDate(localISO()).getDate());
     let schedule = null;
@@ -2638,10 +2789,17 @@
   }
 
   async function clearWorkspace() {
-    if (!window.confirm('Clear the shared household workspace for every signed-in member, including receipts, recurring bills, saved emails, and receipt photos?')) return;
-    state = seedState();
-    localStorage.removeItem('billBasketState.v1');
-    localStorage.removeItem('billBasketState.v2');
+    if (!window.confirm('Clear receipts, recurring bills, product history, schedules, and receipt photos for every signed-in member? Signed-in people and their verified emails will stay linked.')) return;
+    const resetLocalState = seedState();
+    resetLocalState.members = state.members.map((member) => ({ ...member }));
+    resetLocalState.contactEmails = Object.fromEntries(
+      resetLocalState.members.filter((member) => member.role !== 'house' && member.email).map((member) => [member.id, member.email])
+    );
+    state = resetLocalState;
+    if (!householdSuffix) {
+      localStorage.removeItem('billBasketState.v1');
+      localStorage.removeItem('billBasketState.v2');
+    }
     localStorage.removeItem(STORAGE_KEY);
     try {
       const db = await openMediaDb();
@@ -2664,6 +2822,8 @@
         const payload = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(payload.error || 'Could not clear the shared workspace.');
         syncRuntime.revision = Number(payload.revision) || syncRuntime.revision;
+        setSignedInUser(payload.user);
+        applySharedState(payload.state);
       }
       persistState({ remote: false });
       renderAll();
@@ -4023,13 +4183,8 @@
       let bestParsed = candidatePool.reduce((best, candidate) => (
         parsedReceiptQuality(candidate) > parsedReceiptQuality(best) ? candidate : best
       ), candidatePool[0] || { merchant: 'Scanned receipt', date: localISO(), total: 0, items: [] });
-      const candidateTotals = candidates
-        .filter((candidate) => candidate?.items?.length && Number(candidate.total) > 0)
-        .map((candidate) => Number(candidate.total));
-      const totalsDisagree = candidateTotals.length > 1
-        && Math.max(...candidateTotals) - Math.min(...candidateTotals) > 0.02;
-      if (totalsDisagree && parsedReceiptQuality(paddleCandidate) < 45) {
-        bestParsed = { ...bestParsed, total: 0, items: [] };
+      if (parsedReceiptQuality(paddleCandidate) < 45) {
+        bestParsed = ReceiptIntelligence.retainItemsWithUncertainTotal(bestParsed, candidates);
       }
       await applyParsedReceipt(receipt, bestParsed);
     } catch (error) {
@@ -4131,6 +4286,15 @@
         break;
       case 'remove-person':
         removePersonDraft(Number(target.dataset.personIndex));
+        break;
+      case 'claim-member':
+        claimMemberIdentity(target.dataset.memberId);
+        break;
+      case 'create-household-invite':
+        createHouseholdInvite(target);
+        break;
+      case 'copy-household-invite':
+        copyHouseholdInvite();
         break;
       case 'save-people':
         savePeople();
@@ -4346,15 +4510,6 @@
       fillReminderFields(event.target.value);
     });
 
-    $('#reminder-email-input').addEventListener('change', (event) => {
-      const person = $('#reminder-person-input').value;
-      const email = event.target.value.trim();
-      state.contactEmails = { ...(state.contactEmails || {}), [person]: email };
-      const member = state.members.find((entry) => entry.id === person);
-      if (member && member.role !== 'house') member.email = email;
-      persistState();
-      persistReminderScheduleControls();
-    });
     $('#reminder-repeat-monthly').addEventListener('change', persistReminderScheduleControls);
     $('#reminder-day-input').addEventListener('change', persistReminderScheduleControls);
 
@@ -4405,6 +4560,7 @@
 
   async function init() {
     initTheme();
+    if (householdApp.dataset.householdApp !== 'owner') $('[data-action="clear-workspace"]').hidden = true;
     state = loadState();
     BASKETS = state.members.map((member, index) => ({ ...member, label: member.name, description: index === 0 || member.role === 'house' ? 'Shared home items' : `${member.name}’s items` }));
     bindEvents();

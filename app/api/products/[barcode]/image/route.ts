@@ -1,4 +1,4 @@
-import { headers } from "next/headers";
+import { getHouseholdUser } from "../../../../account-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -6,11 +6,6 @@ const BARCODE_PATTERN = /^\d{8,14}$/;
 const USER_AGENT = "BillBasket/1.0 (https://github.com/spectreclaw01-cloud/BILL-BASKET)";
 const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
 const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
-
-async function signedIn() {
-  const requestHeaders = await headers();
-  return Boolean(requestHeaders.get("oai-authenticated-user-id") && requestHeaders.get("oai-authenticated-user-email"));
-}
 
 async function readLimited(response: Response) {
   const reader = response.body?.getReader();
@@ -37,7 +32,7 @@ async function readLimited(response: Response) {
 }
 
 export async function GET(_request: Request, context: { params: Promise<{ barcode: string }> }) {
-  if (!await signedIn()) return new Response("Sign in required.", { status: 401 });
+  if (!await getHouseholdUser()) return new Response("Household access required.", { status: 401 });
   const { barcode } = await context.params;
   if (!BARCODE_PATTERN.test(barcode)) return new Response("Not found.", { status: 404 });
 

@@ -303,3 +303,21 @@ assert.equal(weakItem.items[0].needsAction, true);
 assert.match(weakItem.items[0].reviewReason, /not clear|confidence/i);
 
 console.log('Receipt intelligence regression tests passed.');
+
+
+const scanWithConflictingTotal = {
+  total: 13.75, subtotal: 12.50, tax: 1.25,
+  items: [{ name: 'Milk', rawName: 'MILK', price: 4.99, confidence: 92 }],
+};
+const disputedScan = intelligence.retainItemsWithUncertainTotal(scanWithConflictingTotal, [
+  scanWithConflictingTotal,
+  { ...scanWithConflictingTotal, total: 18.75 },
+]);
+const disputedReceipt = intelligence.enrichReceipt(disputedScan);
+assert.equal(disputedReceipt.total, 0, 'Do not choose an unverified total automatically');
+assert.deepEqual(disputedReceipt.items.map(({ name, price }) => [name, price]), [['Milk', 4.99]]);
+assert.equal(disputedReceipt.reconciliation.status, 'ocr-total-conflict');
+assert.equal(disputedReceipt.reconciliation.needsAction, true);
+assert.equal(intelligence.retainItemsWithUncertainTotal(scanWithConflictingTotal, [
+  scanWithConflictingTotal, { ...scanWithConflictingTotal, total: 13.77 },
+]), scanWithConflictingTotal, 'Allow a two-cent rounding difference');

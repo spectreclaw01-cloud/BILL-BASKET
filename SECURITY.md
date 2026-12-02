@@ -12,7 +12,7 @@ Include the affected route or component, impact, reproduction steps with synthet
 
 ## Access boundary
 
-The GitHub repository is public for transparency and suggestions. The hosted household Site remains invite-only and requires ChatGPT sign-in. Public repository access does not grant access to the Site, Cloudflare D1, Cloudflare R2, household records, email settings, or receipt images.
+The GitHub repository is public for transparency and suggestions. Bill Basket uses Google sign-in and email-bound invite codes for household membership. The sign-in page can load anonymously, and the server checks membership before serving household records or media. Public repository access does not grant access to the Site, Cloudflare D1, Cloudflare R2, household records, email settings, or receipt images.
 
 ## Repository rules
 

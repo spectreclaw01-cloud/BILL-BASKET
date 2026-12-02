@@ -93,6 +93,7 @@
           <p>Synced privately between signed-in household members.</p>
           <button class="privacy-clear" type="button" data-action="clear-workspace">Clear workspace</button>
           <button class="privacy-install" id="install-app-button" type="button" data-action="install-app">Install app</button>
+          <form class="sign-out-mobile" method="post" action="/api/auth/signout"><button class="privacy-install" type="submit">Sign out</button></form>
         </div>
       </div>
 
@@ -127,7 +128,8 @@
             <svg><use href="#i-plus"></use></svg>
             Add receipt
           </button>
-          <button class="profile-button" aria-label="Household profile">H</button>
+          <button class="profile-button" type="button" data-action="manage-people" aria-label="Manage people and invites" title="Manage people and invites">H</button>
+          <form class="sign-out-desktop" method="post" action="/api/auth/signout"><button class="button button-outline" type="submit">Sign out</button></form>
         </div>
       </header>
 
@@ -476,10 +478,21 @@
         <button class="icon-button modal-close" value="cancel" aria-label="Close"><svg><use href="#i-x"></use></svg></button>
       </header>
       <div class="modal-body people-body">
-        <p class="people-intro">Rename people without losing their history. Each new person gets their own basket, totals, calendar share, and payment status.</p>
+        <p class="people-intro">Rename people without losing their history. When an invited person redeems their code, their verified Google email is linked to their basket.</p>
         <div class="people-editor" id="people-editor"></div>
         <button class="button button-outline people-add" type="button" data-action="add-person"><svg><use href="#i-plus"></use></svg> Add person</button>
-        <div class="reminder-note"><svg><use href="#i-lock"></use></svg><span>Names, emails, and basket history stay inside your private household.</span></div>
+        <fieldset id="household-invite-settings" hidden>
+          <legend>Invite a household member</legend>
+          <label>Personal basket<select id="household-invite-basket"></select></label>
+          <label>Google sign-in email<input id="household-invite-email" type="email" maxlength="160" autocomplete="off"></label>
+          <button class="button button-outline" type="button" data-action="create-household-invite">Create one-time code</button>
+          <p id="household-invite-result" role="status"></p>
+          <div id="household-invite-copy" hidden>
+            <label>Invite code<input id="household-invite-code" readonly spellcheck="false" autocomplete="off"></label>
+            <button class="button button-outline" type="button" data-action="copy-household-invite">Copy code</button>
+          </div>
+        </fieldset>
+        <div class="reminder-note"><svg><use href="#i-lock"></use></svg><span>Emails come from authenticated accounts and cannot be typed or replaced by another household member.</span></div>
       </div>
       <footer class="modal-footer">
         <span></span>
@@ -505,8 +518,8 @@
               <option value="person-b">Person 2</option>
             </select>
           </label>
-          <label>Email address
-            <input id="reminder-email-input" type="email" placeholder="name@example.com" autocomplete="email">
+          <label>Verified email
+            <input id="reminder-email-input" type="email" placeholder="Added when this person signs in" autocomplete="off" readonly aria-readonly="true">
           </label>
         </div>
         <label>Subject
@@ -550,7 +563,7 @@
         <label>Message
           <textarea id="reminder-message-input" rows="10"></textarea>
         </label>
-        <div class="reminder-note"><svg><use href="#i-mail"></use></svg><span>Emails are sent through the shared Gmail connection. Monthly schedules keep running securely when Bill Basket is closed.</span></div>
+        <div class="reminder-note"><svg><use href="#i-mail"></use></svg><span>Emails go only to the address verified when that person signed in. Monthly schedules keep running securely when Bill Basket is closed.</span></div>
       </div>
       <footer class="modal-footer">
         <button class="button button-outline" type="button" data-action="copy-reminder"><svg><use href="#i-receipt"></use></svg> Copy message</button>
@@ -616,7 +629,5 @@
   <div class="mobile-scrim" id="mobile-scrim"></div>
 
   <!-- BILL_BASKET_SHELL_END -->
-  <script src="receipt-intelligence.js?v=13"></script>
-  <script src="app.js?v=ocr-27"></script>
 </body>
 </html>

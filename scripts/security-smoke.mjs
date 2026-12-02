@@ -58,9 +58,10 @@ const vendor = fs.readFileSync(path.join(root, 'public/assets/vendor/dompurify-3
 assert.match(vendor, /DOMPurify 3\.5\.0/, 'Vendored DOMPurify version mismatch');
 
 const shells = [
-  fs.readFileSync(path.join(root, 'public/index.html'), 'utf8'),
+  fs.readFileSync(path.join(root, 'app/shell-source.html'), 'utf8'),
   fs.readFileSync(path.join(root, 'app/layout.tsx'), 'utf8'),
 ];
+assert.ok(!fs.existsSync(path.join(root, 'public/index.html')), 'Static index must not shadow the authenticated home route');
 for (const shell of shells) {
   assert.match(shell, /dompurify(?:-3\.5\.0)?\.min\.js/, 'DOMPurify must load in every app shell');
   assert.doesNotMatch(shell, /email\.min\.js/, 'The retired browser-side EmailJS sender must not load');
@@ -74,7 +75,7 @@ assert.match(gmailSource, /WHERE email_send_quotas\.send_count < 20/, 'Gmail rat
 
 const gmailSendRoute = fs.readFileSync(path.join(root, 'app/api/gmail/send/route.ts'), 'utf8');
 assert.match(gmailSendRoute, /allowedRecipientEmails\(state\)\.has\(recipient\)/, 'Gmail sending must enforce the household recipient allow-list');
-assert.match(gmailSendRoute, /reserveManualSendQuota\(env\.DB, senderUserId\)/, 'Gmail sending must reserve quota before delivery');
+assert.match(gmailSendRoute, /reserveManualSendQuota\(env\.DB, senderUserId, new Date\(\), user\.householdId\)/, 'Gmail sending must reserve quota before delivery');
 
 const reminderEngine = fs.readFileSync(path.join(root, 'lib/reminder-engine.ts'), 'utf8');
 assert.doesNotMatch(reminderEngine, /Object\.values\(state\.contactEmails/, 'Legacy contact fields must not authorize email recipients');
@@ -82,6 +83,14 @@ assert.match(reminderEngine, /deliveryId: `member:\$\{personId\}`/, 'Automatic r
 
 const syncRoute = fs.readFileSync(path.join(root, 'app/api/sync/route.ts'), 'utf8');
 assert.match(syncRoute, /mediaBucket\.list\(cursor \? \{ prefix, cursor \} : \{ prefix \}\)/, 'Workspace reset must paginate through all private media');
+assert.match(syncRoute, /FROM household_identity_bindings/, 'Authenticated household identities must use a server-side binding table');
+assert.match(syncRoute, /canonicalState\(requestedState, current\.bindings\)/, 'Shared writes must restore server-authoritative member emails');
+assert.match(syncRoute, /missingLinkedMemberIds\(requestedState, current\.bindings\)/, 'Shared writes must not remove linked account baskets');
+assert.doesNotMatch(source, /data-person-field="email"/, 'Household account emails must not be editable client fields');
+
+const householdIdentity = fs.readFileSync(path.join(root, 'lib/household-identity.ts'), 'utf8');
+assert.match(householdIdentity, /output\.email = "";/, 'Unlinked members must not extend the email recipient allow-list');
+assert.match(householdIdentity, /output\.role = "member";/, 'Client-controlled roles must not turn personal baskets into House baskets');
 
 const reminderWorkflow = fs.readFileSync(path.join(root, '.github/workflows/monthly-reminders.yml'), 'utf8');
 assert.match(reminderWorkflow, /url\.protocol === "https:"/, 'Reminder fallback must require HTTPS before sending its bearer secret');

@@ -549,6 +549,15 @@
     };
   }
 
+  function retainItemsWithUncertainTotal(parsed, candidates) {
+    if (!parsed?.items?.length) return parsed;
+    const totals = candidates
+      .filter((candidate) => candidate?.items?.length && Number(candidate.total) > 0)
+      .map((candidate) => Math.round(Number(candidate.total) * 100));
+    if (totals.length < 2 || Math.max(...totals) - Math.min(...totals) <= 2) return parsed;
+    return { ...parsed, total: 0, subtotal: 0, tax: 0, totalConflict: true };
+  }
+
   function reconcileReceipt(parsed, options = {}) {
     const createId = typeof options.createId === 'function'
       ? options.createId
@@ -566,7 +575,11 @@
     let message = 'Items and printed totals reconcile.';
     let needsAction = false;
 
-    if (expectedSubtotal) {
+    if (parsed?.totalConflict && items.length) {
+      status = 'ocr-total-conflict';
+      needsAction = true;
+      message = 'Scan passes detected different totals. Check the printed total against the detected items.';
+    } else if (expectedSubtotal) {
       difference = roundMoney(expectedSubtotal - itemsTotal);
       if (difference > 0.02) {
         const inferredName = unpricedCandidates.length === 1 ? unpricedCandidates[0] : 'Unidentified receipt item';
@@ -747,6 +760,7 @@
     normalizeProductLibrary,
     parseOcrLineItems,
     reconcileReceipt,
+    retainItemsWithUncertainTotal,
     similarity
   });
 })();

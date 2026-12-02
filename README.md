@@ -1,6 +1,6 @@
 # BILL BASKET
 
-> Public source for viewing and suggestions. The live household app remains private, invite-only, and requires ChatGPT sign-in.
+> Public source for viewing and suggestions. Household records are private and shared by invitation.
 
 BILL BASKET is a private household app for splitting receipts, tracking recurring bills, and sharing payment status across signed-in devices.
 
@@ -9,14 +9,15 @@ BILL BASKET is a private household app for splitting receipts, tracking recurrin
 ## Privacy model
 
 - The GitHub repository is public for inspection and suggestions. The live application remains private and invite-only.
-- The hosted app is invite-only and uses ChatGPT sign-in.
+- The public entry screen uses Google sign-in. The household requires membership, checked for every protected request.
 - Household records are stored in Cloudflare D1.
+- Each authenticated account is linked server-side to one non-House basket; its verified sign-in email is the authoritative reminder address.
 - Receipt photos are stored in private Cloudflare R2.
 - API routes reject unauthenticated requests and cross-origin writes.
 - No household data, email addresses, passwords, API keys, or runtime credentials belong in this repository.
 - Gmail access uses the narrow `gmail.send` OAuth scope. Bill Basket cannot read the connected inbox.
 - The Gmail refresh token is encrypted at rest in D1; Gmail passwords and OAuth secrets never enter browser storage or the repository.
-- Reminder delivery is restricted to email addresses saved in the household workspace and rate-limited.
+- Household members cannot type or replace another member's account email. Reminder delivery is restricted to server-canonical member emails and rate-limited.
 
 ## Stack
 
@@ -41,9 +42,21 @@ For loopback development, open `/signin-with-chatgpt?return_to=/` to use the loc
 
 Publishing is handled through the Sites workflow. The hosting manifest declares the D1 `DB` and R2 `BUCKET` bindings. Apply migrations through the Sites deployment process.
 
+### Household invitations
+
+Create a Google OAuth web client for sign-in and register `https://YOUR_APP_ORIGIN/api/auth/google/callback`. Set `GOOGLE_SIGNIN_CLIENT_ID`, `GOOGLE_SIGNIN_CLIENT_SECRET`, and `BILL_BASKET_APP_URL` in hosting. This client requests `openid email` and uses independent credentials from the Gmail reminder sender. For an existing workspace, set `BILL_BASKET_OWNER_EMAIL` to its owner’s Google email before their first sign-in. Bill Basket pins ownership to that account’s Google ID.
+
+A new user can sign in with Google and choose **Create household** to start with an empty workspace. Each account has one active household. An invited user chooses **Join an existing household** and enters their code.
+
+The owner can create a code under **People & baskets** for a saved, unlinked personal basket and the invitee's Google sign-in email. The code expires after 48 hours. Creating another code for the same basket replaces the previous code.
+
+The invitee opens the Site, signs in with that Gmail or Google Workspace account, and enters the code once. The server saves the link from that Google account ID to the basket. Receipt splits and payment history keep their existing basket IDs. House is shared and cannot be claimed or invited. Workspace pages and data APIs require a linked account or the configured owner.
+
+The host's audience policy must allow anonymous visitors to reach the Google sign-in screen. Verify the application membership checks with test accounts before switching the production audience. The local development mock sign-in is treated as the owner only in the Vite development server.
+
 ### One-time Gmail administrator setup
 
-After this setup, a household member only taps **Connect Gmail**, chooses an account, and approves send-only access once.
+After this setup, one household member taps **Connect Gmail**, chooses the household sender account, and approves send-only access once. Reminder recipients are populated separately from each invited person's authenticated Bill Basket sign-in.
 
 1. In Google Cloud, enable the Gmail API and create a Web application OAuth client.
 2. Add the exact production callback URL: `https://YOUR_APP_ORIGIN/api/gmail/callback`.

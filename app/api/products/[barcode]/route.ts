@@ -1,4 +1,4 @@
-import { headers } from "next/headers";
+import { getHouseholdUser } from "../../../account-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -9,11 +9,6 @@ const JSON_HEADERS = {
   "Content-Type": "application/json; charset=utf-8",
   "X-Content-Type-Options": "nosniff",
 };
-
-async function signedIn() {
-  const requestHeaders = await headers();
-  return Boolean(requestHeaders.get("oai-authenticated-user-id") && requestHeaders.get("oai-authenticated-user-email"));
-}
 
 function json(payload: unknown, status = 200) {
   return new Response(JSON.stringify(payload), { status, headers: JSON_HEADERS });
@@ -31,7 +26,7 @@ function categoryFor(tags: unknown) {
 }
 
 export async function GET(_request: Request, context: { params: Promise<{ barcode: string }> }) {
-  if (!await signedIn()) return json({ error: "Sign in required." }, 401);
+  if (!await getHouseholdUser()) return json({ error: "Household access required." }, 401);
   const { barcode } = await context.params;
   if (!BARCODE_PATTERN.test(barcode)) return json({ error: "Enter an 8–14 digit barcode." }, 400);
 
