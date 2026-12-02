@@ -63,6 +63,7 @@
   const themeMedia = window.matchMedia('(prefers-color-scheme: dark)');
   let themeMode = 'auto';
   let activeDrag = null;
+  let suppressDragClickUntil = 0;
   let preparingReceipt = false;
   let lastAssignment = null;
   const DEFAULT_MEMBERS = [
@@ -1472,9 +1473,9 @@
           const current = receipt.id === state.activeReceiptId;
           const store = ReceiptIntelligence.identifyStore(receipt.merchant);
           const payer = BASKETS.find((basket) => basket.id === receipt.paidBy && basket.role !== 'house');
-          return `<button type="button" class="calm-receipt-row ${current ? 'is-selected' : ''}" draggable="${Boolean(receipt.items.length)}"
-            data-action="open-receipt" data-receipt-id="${escapeHtml(receipt.id)}" data-drag-receipt="${escapeHtml(receipt.id)}" ${current ? 'aria-current="true"' : ''}>
-            <span class="calm-row-icon">${icon(store ? 'basket' : 'receipt')}</span>
+          return `<button type="button" class="calm-receipt-row ${current ? 'is-selected' : ''}"
+            data-action="open-receipt" data-receipt-id="${escapeHtml(receipt.id)}" ${receipt.items.length ? `data-drag-receipt="${escapeHtml(receipt.id)}"` : ''} ${current ? 'aria-current="true"' : ''}>
+            <span class="calm-row-icon ${receipt.items.length ? 'receipt-drag-handle' : ''}" ${receipt.items.length ? 'data-drag-handle title="Drag this receipt to a basket"' : ''}>${icon(store ? 'basket' : 'receipt')}${receipt.items.length ? `<span class="drag-grip">${icon('grip')}</span>` : ''}</span>
             <span class="calm-row-copy"><strong>${escapeHtml(receipt.merchant || 'Receipt')}</strong>
               <small>${formatDateShort(receipt.date)} · ${payer ? `Paid by ${escapeHtml(payer.name)} · ` : ''}${statusLabel(receipt)}</small></span>
             <strong class="calm-amount">${formatCurrency(calculateReceipt(receipt).receiptTotal)}</strong>
@@ -1773,8 +1774,8 @@
   function workspaceItemHTML(item) {
     const review = item.needsAction ? item.reviewReason || 'Confirm name and price' : '';
     const catalog = suggestedRetailProduct(getReceipt(), item);
-    return `<article class="receipt-item-row ${review ? 'needs-action' : ''}" draggable="true" data-drag-item="${escapeHtml(item.id)}">
-      <button class="item-thumb" data-action="open-item" data-item-id="${escapeHtml(item.id)}" aria-label="Edit ${escapeHtml(item.name)}"><img src="${escapeHtml(itemPhotoSource(item))}" alt=""></button>
+    return `<article class="receipt-item-row ${review ? 'needs-action' : ''}" data-drag-item="${escapeHtml(item.id)}">
+      <button class="item-thumb receipt-drag-handle" data-drag-handle title="Drag to move, tap to edit" data-action="open-item" data-item-id="${escapeHtml(item.id)}" aria-label="Edit ${escapeHtml(item.name)}"><img src="${escapeHtml(itemPhotoSource(item))}" draggable="false" alt=""><span class="drag-grip">${icon('grip')}</span></button>
       <div class="item-copy"><button class="item-name" data-action="open-item" data-item-id="${escapeHtml(item.id)}">${escapeHtml(item.name)}</button>
         ${catalog ? '<small class="item-meta">Store photo suggestion</small>' : ''}
         ${item.qty !== 1 ? `<small class="item-meta">Qty ${item.qty}</small>` : ''}
@@ -1787,9 +1788,9 @@
 
   function basketItemHTML(item, basket) {
     return `
-      <article class="basket-item ${item.confirmed ? 'is-confirmed' : ''} ${item.needsAction ? 'needs-action' : ''}" draggable="true" data-drag-item="${escapeHtml(item.id)}" data-item-id="${escapeHtml(item.id)}">
-        <button class="item-thumb" data-action="open-item" data-item-id="${escapeHtml(item.id)}" aria-label="Edit ${escapeHtml(item.name)}">
-          <img src="${escapeHtml(itemPhotoSource(item))}" alt="">
+      <article class="basket-item ${item.confirmed ? 'is-confirmed' : ''} ${item.needsAction ? 'needs-action' : ''}" data-drag-item="${escapeHtml(item.id)}" data-item-id="${escapeHtml(item.id)}">
+        <button class="item-thumb receipt-drag-handle" data-drag-handle title="Drag to move, tap to edit" data-action="open-item" data-item-id="${escapeHtml(item.id)}" aria-label="Edit ${escapeHtml(item.name)}">
+          <img src="${escapeHtml(itemPhotoSource(item))}" draggable="false" alt=""><span class="drag-grip">${icon('grip')}</span>
         </button>
         <div class="item-copy">
           <button class="item-name" data-action="open-item" data-item-id="${escapeHtml(item.id)}">${escapeHtml(item.name)}</button>
@@ -2322,7 +2323,7 @@
       receipt.items.map(assignmentState)]);
   }
 
-  function assignReceiptItems(receipt, itemIds, basketId) {
+  function assignReceiptItems(receipt, itemIds, basketId, fromPointer = false) {
     if (!receipt || state.ocr?.receiptId === receipt.id || (basketId && !BASKETS.some((basket) => basket.id === basketId))) return;
     const selected = new Set(itemIds);
     if (!selected.size || !itemIds.every((id) => receipt.items.some((item) => item.id === id))) return;
@@ -2345,7 +2346,9 @@
     persistState();
     renderAll();
     const count = changed.length;
-    $('#assignment-announcement').textContent = `${count} ${count === 1 ? 'item' : 'items'} moved to ${basketId ? basketLabel(basketId) : 'Unassigned'}. Undo is available.`;
+    const message = `${count} ${count === 1 ? 'item' : 'items'} moved to ${basketId ? basketLabel(basketId) : 'Unassigned'}.`;
+    $('#assignment-announcement').textContent = `${message} Undo is available.`;
+    if (fromPointer) toast(message, 'success');
   }
 
   function assignItem(itemId, basketId) {
@@ -2356,9 +2359,9 @@
     assignItem(itemId, '');
   }
 
-  function assignWholeReceipt(receipt, basketId) {
+  function assignWholeReceipt(receipt, basketId, fromPointer = false) {
     if (!receipt || !basketId) return;
-    assignReceiptItems(receipt, receipt.items.map((item) => item.id), basketId);
+    assignReceiptItems(receipt, receipt.items.map((item) => item.id), basketId, fromPointer);
   }
 
   function undoAssignment() {
@@ -4346,76 +4349,124 @@
     $('#account-menu')?.removeAttribute('open');
   }
 
-  function handleDragStart(event) {
-    const draggable = event.target.closest('[data-drag-item], [data-drag-receipt]');
-    if (!draggable || draggable.draggable === false || !event.dataTransfer) return;
-    const receipt = getReceipt(draggable.dataset.dragReceipt || state.activeReceiptId);
-    if (!receipt?.items.length || state.ocr?.receiptId === receipt.id) {
-      event.preventDefault();
-      return;
-    }
-    activeDrag = { receiptId: receipt.id, itemId: draggable.dataset.dragItem || '' };
-    event.dataTransfer.effectAllowed = 'move';
-    event.dataTransfer.setData('application/x-bill-basket-assignment', JSON.stringify(activeDrag));
-    draggable.classList.add('is-dragging');
-    appMain.classList.add('assignment-drag-active');
+  function startAssignmentPointer(event) {
+    if (!event.isPrimary || event.button !== 0 || activeDrag) return;
+    suppressDragClickUntil = 0;
+    const source = event.target.closest('[data-drag-item], [data-drag-receipt]');
+    if (!source) return;
+    const control = event.target.closest('button, input, select, a, textarea');
+    if (control && control !== source && !control.matches('.item-thumb, .item-name')) return;
+    if (event.pointerType !== 'mouse' && !event.target.closest('[data-drag-handle]')) return;
+
+    const receipt = getReceipt(source.dataset.dragReceipt || state.activeReceiptId);
+    if (!receipt?.items.length || state.ocr?.receiptId === receipt.id) return;
+    const itemId = source.dataset.dragItem || '';
+    const item = itemId ? receipt.items.find((entry) => entry.id === itemId) : null;
+    if (itemId && !item) return;
+    activeDrag = {
+      source, pointerId: event.pointerId, receiptId: receipt.id, itemId,
+      label: item?.name || receipt.merchant || 'Receipt',
+      startX: event.clientX, startY: event.clientY, moving: false, target: null,
+    };
   }
 
-  function handleDragEnd() {
+  function renderDragDock(drag) {
+    const dock = $('#assignment-drag-dock');
+    dock.innerHTML = DOMPurify.sanitize(`<h2>${drag.itemId ? 'Move item to' : 'Move entire receipt to'}</h2>
+      <div class="tray-targets">
+        ${BASKETS.map((basket) => `<div class="tray-target" data-drop-basket="${escapeHtml(basket.id)}">${memberMarker(basket)}<span>${escapeHtml(basket.name)}</span></div>`).join('')}
+        ${drag.itemId ? '<div class="tray-target" data-drop-basket=""><span>Unassigned</span></div>' : ''}
+      </div>`, PURIFY_CONFIG);
+    dock.hidden = false;
+  }
+
+  function dropTargetAt(event, drag) {
+    const target = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-drop-basket]');
+    if (!target || !appMain.contains(target)) return null;
+    const id = target.dataset.dropBasket;
+    if (!id) return drag.itemId ? target : null;
+    return BASKETS.some((basket) => basket.id === id) ? target : null;
+  }
+
+  function moveAssignmentPointer(event) {
+    const drag = activeDrag;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    if (!drag.source.isConnected) {
+      clearAssignmentPointer();
+      return;
+    }
+    if (!drag.moving) {
+      const distance = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY);
+      if (distance < 7) return;
+      drag.moving = true;
+      appMain.setPointerCapture(event.pointerId);
+      drag.source.classList.add('is-dragging');
+      appMain.classList.add('assignment-drag-active');
+      renderDragDock(drag);
+      const preview = $('#assignment-drag-preview');
+      preview.textContent = drag.label;
+      preview.hidden = false;
+    }
+    if (event.cancelable) event.preventDefault();
+    const preview = $('#assignment-drag-preview');
+    const x = Math.max(8, Math.min(event.clientX + 14, window.innerWidth - preview.offsetWidth - 8));
+    const y = Math.max(8, event.clientY - preview.offsetHeight - 12);
+    preview.style.transform = `translate(${x}px, ${y}px)`;
+    const target = dropTargetAt(event, drag);
+    if (target === drag.target) return;
+    drag.target?.classList.remove('is-drop-target');
+    target?.classList.add('is-drop-target');
+    drag.target = target;
+  }
+
+  function clearAssignmentPointer() {
+    const drag = activeDrag;
     activeDrag = null;
-    $$('.is-dragging, .is-drop-target, .is-dragover').forEach((node) => node.classList.remove('is-dragging', 'is-drop-target', 'is-dragover'));
+    if (!drag?.moving) return;
+    if (appMain.hasPointerCapture(drag.pointerId)) appMain.releasePointerCapture(drag.pointerId);
+    drag.source.classList.remove('is-dragging');
+    drag.target?.classList.remove('is-drop-target');
     appMain.classList.remove('assignment-drag-active');
+    $('#assignment-drag-dock').hidden = true;
+    $('#assignment-drag-preview').hidden = true;
+    suppressDragClickUntil = Date.now() + 250;
   }
 
-  function assignmentDropTarget(event) {
-    const target = event.target.closest('[data-drop-basket]');
-    if (!target || !activeDrag || !event.dataTransfer.types.includes('application/x-bill-basket-assignment')) return null;
+  function finishAssignmentPointer(event) {
+    const drag = activeDrag;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const target = drag.moving ? dropTargetAt(event, drag) : null;
+    clearAssignmentPointer();
+    if (!target || !drag.source.isConnected) return;
+    const receipt = getReceipt(drag.receiptId);
     const basketId = target.dataset.dropBasket;
-    if (!basketId && !activeDrag.itemId) return null;
-    if (basketId && !BASKETS.some((basket) => basket.id === basketId)) return null;
-    return target;
+    if (drag.itemId) assignReceiptItems(receipt, [drag.itemId], basketId, true);
+    else assignWholeReceipt(receipt, basketId, true);
   }
 
-  function handleDragOver(event) {
-    const fileTarget = event.target.closest('#workspace-file-drop');
-    if (fileTarget && event.dataTransfer.types.includes('Files')) {
-      event.preventDefault();
-      event.dataTransfer.dropEffect = 'copy';
-      fileTarget.classList.add('is-dragover');
-      return;
-    }
-    const target = assignmentDropTarget(event);
-    $$('.is-drop-target').forEach((node) => node.classList.toggle('is-drop-target', node === target));
-    if (!target) {
-      if (event.dataTransfer.types.includes('Files')) event.preventDefault();
-      return;
-    }
+  function cancelAssignmentPointer(event) {
+    if (activeDrag?.pointerId === event.pointerId) clearAssignmentPointer();
+  }
+
+  function handleFileDragOver(event) {
+    if (!event.dataTransfer.types.includes('Files')) return;
     event.preventDefault();
-    event.dataTransfer.dropEffect = 'move';
-    target.classList.add('is-drop-target');
+    const target = event.target.closest('#workspace-file-drop');
+    event.dataTransfer.dropEffect = target ? 'copy' : 'none';
+    target?.classList.add('is-dragover');
   }
 
-  function handleDragLeave(event) {
-    const target = event.target.closest('[data-drop-basket], #workspace-file-drop');
-    if (target && !target.contains(event.relatedTarget)) target.classList.remove('is-drop-target', 'is-dragover');
+  function handleFileDragLeave(event) {
+    const target = event.target.closest('#workspace-file-drop');
+    if (target && !target.contains(event.relatedTarget)) target.classList.remove('is-dragover');
   }
 
-  function handleDrop(event) {
-    if (event.target.closest('#workspace-file-drop') && event.dataTransfer.files.length) {
-      event.preventDefault();
-      handleDragEnd();
-      handleReceiptFile(event.dataTransfer.files[0]);
-      return;
-    }
-    if (event.dataTransfer.types.includes('Files')) event.preventDefault();
-    const target = assignmentDropTarget(event);
-    const operation = activeDrag;
-    handleDragEnd();
-    if (!target || event.dataTransfer.getData('application/x-bill-basket-assignment') !== JSON.stringify(operation)) return;
+  function handleFileDrop(event) {
+    if (!event.dataTransfer.types.includes('Files')) return;
     event.preventDefault();
-    const receipt = getReceipt(operation.receiptId);
-    if (operation.itemId) assignReceiptItems(receipt, [operation.itemId], target.dataset.dropBasket);
-    else assignWholeReceipt(receipt, target.dataset.dropBasket);
+    const target = event.target.closest('#workspace-file-drop');
+    target?.classList.remove('is-dragover');
+    if (target) handleReceiptFile(event.dataTransfer.files[0]);
   }
 
   function handleAction(action, target) {
@@ -4614,7 +4665,7 @@
 
     document.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') {
-        if (activeDrag) handleDragEnd();
+        if (activeDrag) clearAssignmentPointer();
         else closeMobileMenu();
       }
       const card = event.target.closest?.('article[data-action="open-receipt"]');
@@ -4624,11 +4675,22 @@
       }
     });
 
-    appMain.addEventListener('dragstart', handleDragStart);
-    appMain.addEventListener('dragend', handleDragEnd);
-    appMain.addEventListener('dragover', handleDragOver);
-    appMain.addEventListener('dragleave', handleDragLeave);
-    appMain.addEventListener('drop', handleDrop);
+    appMain.addEventListener('pointerdown', startAssignmentPointer);
+    document.addEventListener('pointermove', moveAssignmentPointer);
+    document.addEventListener('pointerup', finishAssignmentPointer);
+    document.addEventListener('pointercancel', cancelAssignmentPointer);
+    appMain.addEventListener('lostpointercapture', cancelAssignmentPointer);
+    window.addEventListener('blur', clearAssignmentPointer);
+    appMain.addEventListener('click', (event) => {
+      if (event.detail && Date.now() < suppressDragClickUntil) {
+        event.preventDefault();
+        event.stopPropagation();
+        suppressDragClickUntil = 0;
+      }
+    }, true);
+    appMain.addEventListener('dragover', handleFileDragOver);
+    appMain.addEventListener('dragleave', handleFileDragLeave);
+    appMain.addEventListener('drop', handleFileDrop);
 
     $('#receipt-input').addEventListener('change', (event) => {
       const file = event.target.files?.[0];
