@@ -37,24 +37,32 @@ export async function GET(_request: Request, context: { params: Promise<{ barcod
   const { barcode } = await context.params;
   if (!BARCODE_PATTERN.test(barcode)) return new Response("Not found.", { status: 404 });
 
+  const retailProduct = retailerProductByBarcode(barcode);
+  if (retailProduct) {
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: "/assets/products/" + retailProduct.barcode + ".png",
+        "Cache-Control": "private, max-age=86400",
+      },
+    });
+  }
+
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8000);
   try {
-    const retailProduct = retailerProductByBarcode(barcode);
-    let imageUrl = retailProduct?.imageUrl || "";
-    if (!imageUrl) {
-      const catalogResponse = await fetch(
-        `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(barcode)}.json?fields=image_front_url`,
-        { headers: { Accept: "application/json", "User-Agent": USER_AGENT }, signal: controller.signal }
-      );
-      if (!catalogResponse.ok) return new Response("Not found.", { status: 404 });
-      const payload = await catalogResponse.json() as { status?: number; product?: { image_front_url?: string } };
-      imageUrl = payload.status === 1 ? String(payload.product?.image_front_url || "") : "";
-    }
+    const catalogResponse = await fetch(
+      "https://world.openfoodfacts.org/api/v2/product/" + encodeURIComponent(barcode) + ".json?fields=image_front_url",
+      { headers: { Accept: "application/json", "User-Agent": USER_AGENT }, signal: controller.signal }
+    );
+    if (!catalogResponse.ok) return new Response("Not found.", { status: 404 });
+    const payload = await catalogResponse.json() as { status?: number; product?: { image_front_url?: string } };
+    const imageUrl = payload.status === 1 ? String(payload.product?.image_front_url || "") : "";
     let parsedUrl: URL;
     try { parsedUrl = new URL(imageUrl); } catch { return new Response("Not found.", { status: 404 }); }
-    const imageHost = retailProduct ? "d2lnr5mha7bycj.cloudfront.net" : "images.openfoodfacts.org";
-    if (parsedUrl.protocol !== "https:" || parsedUrl.hostname !== imageHost) return new Response("Not found.", { status: 404 });
+    if (parsedUrl.protocol !== "https:" || parsedUrl.hostname !== "images.openfoodfacts.org") {
+      return new Response("Not found.", { status: 404 });
+    }
 
     const imageResponse = await fetch(parsedUrl, {
       headers: { Accept: "image/avif,image/webp,image/png,image/jpeg", "User-Agent": USER_AGENT },

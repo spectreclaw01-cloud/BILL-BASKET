@@ -1,4 +1,3 @@
-const sproutsImageBase = 'https://d2lnr5mha7bycj.cloudfront.net/product-image/file/';
 const sproutsShop = 'https://shop.sprouts.com/store/sprouts/products/';
 
 const products = [
@@ -8,7 +7,6 @@ const products = [
     name: 'Oatly Super Basic Oatmilk',
     category: 'dairy',
     aliases: ['Super Basic Oatmilk', 'Super Basic Oat Milk', 'Oatly Super Basic Oatmilk'],
-    imageUrl: sproutsImageBase + 'large_a43ab7d6-654d-4002-bea9-7c0f55aae32a.png',
     listing: sproutsShop + '37698498-oatly-oatmilk-oatly-super-basc',
   },
   {
@@ -17,7 +15,6 @@ const products = [
     name: 'Sprouts Organic Low Sodium Cannellini Beans',
     category: 'pantry',
     aliases: ['Organic Cannellini Beans', 'Org Canellinni Beans', 'Sprouts Organic Low Sodium Cannellini Beans'],
-    imageUrl: sproutsImageBase + 'large_dd0f7a87-8284-4c8e-9c8e-3763aee7362a.png',
     listing: sproutsShop + '111028287-sprouts-organic-low-sodium-cannellini-beans-15-5-oz',
   },
   {
@@ -26,7 +23,6 @@ const products = [
     name: 'Better Than Bouillon Reduced Sodium Chicken Base',
     category: 'pantry',
     aliases: ['Reduced Sodium Chick', 'Reduced Sodium Chicken', 'Better Than Bouillon Reduced Sodium Chicken Base'],
-    imageUrl: sproutsImageBase + 'large_52284df7-ce05-431b-94df-e284e517b1cf.png',
     listing: sproutsShop + '56572-better-than-bouillon-roasted-chicken-base-reduced-sodium-8-oz',
   },
 ];
