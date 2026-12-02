@@ -50,8 +50,11 @@ const worker = {
     headers.set("Cross-Origin-Opener-Policy", "same-origin");
     headers.set("Cross-Origin-Resource-Policy", "same-origin");
     headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
-    if (headers.get("content-type")?.includes("text/html")) {
+    const contentType = headers.get("content-type") || "";
+    if (contentType.includes("text/html") || contentType.includes("text/x-component")) {
+      headers.set("Referrer-Policy", "same-origin");
       headers.set("Cache-Control", "private, no-store, max-age=0");
+      headers.set("X-Robots-Tag", "noindex, nofollow");
     }
     return new Response(response.body, {
       status: response.status,

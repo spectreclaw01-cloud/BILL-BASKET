@@ -1,4 +1,4 @@
-import { headers } from "next/headers";
+import { getHouseholdUser } from "../../../account-auth";
 import { env } from "cloudflare:workers";
 import { z } from "zod";
 import {
@@ -34,11 +34,6 @@ function json(payload: unknown, status = 200) {
   return new Response(JSON.stringify(payload), { status, headers: JSON_HEADERS });
 }
 
-async function userId(): Promise<string> {
-  const requestHeaders = await headers();
-  return requestHeaders.get("oai-authenticated-user-id") || "";
-}
-
 function sameOrigin(request: Request): boolean {
   const origin = request.headers.get("origin");
   if (!origin) return true;
@@ -50,8 +45,9 @@ function sameOrigin(request: Request): boolean {
 }
 
 export async function POST(request: Request) {
-  const senderUserId = await userId();
-  if (!senderUserId) return json({ error: "Sign in required." }, 401);
+  const user = await getHouseholdUser();
+  if (!user) return json({ error: "Sign in required." }, 401);
+  const senderUserId = user.id;
   if (!sameOrigin(request)) return json({ error: "Invalid request origin." }, 403);
   if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) {
     return json({ error: "JSON body required." }, 415);
@@ -69,8 +65,8 @@ export async function POST(request: Request) {
   if (!recipient) return json({ error: "Enter a valid recipient email." }, 400);
 
   const household = await env.DB.prepare(
-    "SELECT state_json FROM households WHERE id = 'primary'",
-  ).first<{ state_json: string }>();
+    "SELECT state_json FROM households WHERE id = ?",
+  ).bind(user.householdId).first<{ state_json: string }>();
   if (!household) return json({ error: "Household workspace is unavailable." }, 503);
   let state: HouseholdState;
   try {
@@ -81,9 +77,9 @@ export async function POST(request: Request) {
   if (!allowedRecipientEmails(state).has(recipient)) {
     return json({ error: "Save this email to a household member before sending." }, 403);
   }
-  const connection = await gmailConnection(env.DB);
+  const connection = await gmailConnection(env.DB, user.householdId);
   if (!connection) return json({ error: "Connect Gmail before sending reminders." }, 409);
-  if (!await reserveManualSendQuota(env.DB, senderUserId)) {
+  if (!await reserveManualSendQuota(env.DB, senderUserId, new Date(), user.householdId)) {
     return json({ error: "Too many reminder emails were sent this hour. Try again later." }, 429);
   }
   try {
@@ -94,12 +90,12 @@ export async function POST(request: Request) {
       subject: body.subject,
       message: body.message,
     });
-    await recordManualSend(env.DB, senderUserId, recipient);
-    await clearGmailConnectionError(env.DB);
+    await recordManualSend(env.DB, senderUserId, recipient, user.householdId);
+    await clearGmailConnectionError(env.DB, user.householdId);
     return json({ ok: true });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Gmail could not send the reminder.";
-    await setGmailConnectionError(env.DB, message);
+    await setGmailConnectionError(env.DB, message, user.householdId);
     return json({ error: message }, 502);
   }
 }

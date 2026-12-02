@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { getChatGPTUser } from "../../../chatgpt-auth";
+import { getHouseholdUser } from "../../../account-auth";
 import {
   exchangeAuthorizationCode,
   gmailScope,
@@ -20,7 +20,7 @@ function finish(request: Request, returnTo: string, status: string, detail = "")
 }
 
 export async function GET(request: Request) {
-  const user = await getChatGPTUser();
+  const user = await getHouseholdUser();
   if (!user) return new Response("Sign in required.", { status: 401 });
   const requestUrl = new URL(request.url);
   let config;
@@ -30,7 +30,7 @@ export async function GET(request: Request) {
     return finish(request, "/", "not-configured");
   }
   const state = await verifyOAuthState(config.oauthStateSecret, requestUrl.searchParams.get("state") || "");
-  if (!state || state.userId !== user.userId) return finish(request, "/", "invalid-state");
+  if (!state || state.userId !== user.id || (state.householdId ?? "primary") !== user.householdId) return finish(request, "/", "invalid-state");
   if (requestUrl.searchParams.get("error")) return finish(request, state.returnTo, "cancelled");
   const code = requestUrl.searchParams.get("code") || "";
   if (!code || code.length > 4096) return finish(request, state.returnTo, "failed");
@@ -44,7 +44,8 @@ export async function GET(request: Request) {
     const senderEmail = await googleAccountEmail(token.accessToken);
     await saveGmailConnection({
       db: env.DB,
-      connectedBy: user.userId,
+      connectedBy: user.id,
+      householdId: user.householdId,
       senderEmail,
       refreshToken: token.refreshToken,
       scopes: token.scopes,

@@ -1,4 +1,4 @@
-import { index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 export const households = sqliteTable("households", {
   id: text("id").primaryKey(),
@@ -7,6 +7,45 @@ export const households = sqliteTable("households", {
   updatedAt: text("updated_at").notNull(),
   updatedBy: text("updated_by").notNull(),
 });
+
+export const householdIdentityBindings = sqliteTable("household_identity_bindings", {
+  householdId: text("household_id").notNull(),
+  userId: text("user_id").notNull(),
+  memberId: text("member_id").notNull(),
+  email: text("email").notNull(),
+  displayName: text("display_name").notNull(),
+  joinedAt: text("joined_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.householdId, table.userId] }),
+  uniqueIndex("household_identity_bindings_member_idx").on(table.householdId, table.memberId),
+  uniqueIndex("household_identity_bindings_account_idx").on(table.userId),
+]);
+
+export const householdInvites = sqliteTable("household_invites", {
+  householdId: text("household_id").notNull(),
+  memberId: text("member_id").notNull(),
+  inviteEmail: text("invite_email").notNull(),
+  codeHash: text("code_hash").notNull(),
+  expiresAt: text("expires_at").notNull(),
+  redeemedAt: text("redeemed_at"),
+}, (table) => [
+  primaryKey({ columns: [table.householdId, table.memberId] }),
+  uniqueIndex("household_invites_code_idx").on(table.householdId, table.codeHash),
+  uniqueIndex("household_invites_global_code_idx").on(table.codeHash),
+]);
+
+export const googleSessions = sqliteTable("google_sessions", {
+  tokenHash: text("token_hash").primaryKey(),
+  accountId: text("account_id").notNull(),
+  email: text("email").notNull(),
+  expiresAt: integer("expires_at").notNull(),
+}, (table) => [index("google_sessions_expiry_idx").on(table.expiresAt)]);
+
+export const googleHouseholdOwner = sqliteTable("google_household_owner", {
+  householdId: text("household_id").primaryKey(),
+  accountId: text("account_id").notNull(),
+}, (table) => [uniqueIndex("google_household_owner_account_idx").on(table.accountId)]);
 
 export const gmailConnections = sqliteTable("gmail_connections", {
   householdId: text("household_id").primaryKey(),

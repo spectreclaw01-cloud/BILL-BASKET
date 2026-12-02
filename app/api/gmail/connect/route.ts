@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { getChatGPTUser } from "../../../chatgpt-auth";
+import { getHouseholdUser } from "../../../account-auth";
 import {
   createOAuthState,
   googleAuthorizationUrl,
@@ -20,7 +20,7 @@ function safeReturnTo(value: string | null): string {
 }
 
 export async function GET(request: Request) {
-  const user = await getChatGPTUser();
+  const user = await getHouseholdUser();
   if (!user) return new Response("Sign in required.", { status: 401 });
   let config;
   try {
@@ -31,7 +31,8 @@ export async function GET(request: Request) {
   const requestUrl = new URL(request.url);
   const redirectUri = new URL("/api/gmail/callback", requestUrl.origin).toString();
   const state = await createOAuthState(config.oauthStateSecret, {
-    userId: user.userId,
+    userId: user.id,
+    householdId: user.householdId,
     returnTo: safeReturnTo(requestUrl.searchParams.get("return_to")),
     nonce: crypto.randomUUID(),
     exp: Date.now() + 10 * 60 * 1000,

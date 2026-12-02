@@ -22,6 +22,34 @@
       "when": 1796172817803,
       "tag": "0002_bitter_shadow_king",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1796178375604,
+      "tag": "0003_fixed_mordo",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796183325496,
+      "tag": "0004_faulty_kabuki",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1796184933607,
+      "tag": "0005_wide_violations",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1796189885956,
+      "tag": "0006_remarkable_lionheart",
+      "breakpoints": true
     }
   ]
 }

@@ -3,7 +3,7 @@ import {
   ensureEmailTables,
   gmailConfig,
   gmailConnection,
-  householdId,
+
   sendGmailMessage,
   setGmailConnectionError,
 } from "./gmail";
@@ -39,7 +39,7 @@ function safeAppUrl(value: unknown): string {
   }
 }
 
-async function readHousehold(db: D1Database): Promise<HouseholdRow | null> {
+async function readHousehold(db: D1Database, householdId: string): Promise<HouseholdRow | null> {
   await db.prepare(`CREATE TABLE IF NOT EXISTS households (
     id text PRIMARY KEY NOT NULL,
     state_json text NOT NULL,
@@ -49,11 +49,12 @@ async function readHousehold(db: D1Database): Promise<HouseholdRow | null> {
   )`).run();
   return db.prepare(
     "SELECT state_json, revision FROM households WHERE id = ?",
-  ).bind(householdId()).first<HouseholdRow>();
+  ).bind(householdId).first<HouseholdRow>();
 }
 
 async function claimDelivery(
   db: D1Database,
+  householdId: string,
   scheduleId: string,
   monthKey: string,
   recipientEmail: string,
@@ -74,7 +75,7 @@ async function claimDelivery(
     (reminder_deliveries.status = 'failed' AND reminder_deliveries.next_attempt_at <= excluded.updated_at)
     OR (reminder_deliveries.status = 'processing' AND reminder_deliveries.updated_at <= ?)
   )`).bind(
-    householdId(),
+    householdId,
     scheduleId,
     monthKey,
     recipientEmail,
@@ -87,6 +88,7 @@ async function claimDelivery(
 
 async function markDeliverySent(
   db: D1Database,
+  householdId: string,
   scheduleId: string,
   monthKey: string,
   messageId: string,
@@ -96,7 +98,7 @@ async function markDeliverySent(
     WHERE household_id = ? AND schedule_id = ? AND month_key = ?`).bind(
       messageId,
       new Date().toISOString(),
-      householdId(),
+      householdId,
       scheduleId,
       monthKey,
     ).run();
@@ -104,13 +106,14 @@ async function markDeliverySent(
 
 async function markDeliveryFailed(
   db: D1Database,
+  householdId: string,
   scheduleId: string,
   monthKey: string,
   error: string,
 ): Promise<void> {
   const row = await db.prepare(`SELECT attempt_count FROM reminder_deliveries
     WHERE household_id = ? AND schedule_id = ? AND month_key = ?`).bind(
-      householdId(),
+      householdId,
       scheduleId,
       monthKey,
     ).first<{ attempt_count: number }>();
@@ -123,7 +126,7 @@ async function markDeliveryFailed(
       error.slice(0, 500),
       nextAttempt,
       new Date().toISOString(),
-      householdId(),
+      householdId,
       scheduleId,
       monthKey,
     ).run();
@@ -131,11 +134,12 @@ async function markDeliveryFailed(
 
 async function patchSchedule(
   db: D1Database,
+  householdId: string,
   scheduleId: string,
   patch: { lastSentMonth?: string; lastSentAt?: string; lastSendError: string },
 ): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const row = await readHousehold(db);
+    const row = await readHousehold(db, householdId);
     if (!row) return;
     let state: HouseholdState & { reminderSchedules?: unknown[] };
     try {
@@ -153,7 +157,7 @@ async function patchSchedule(
         JSON.stringify(state),
         new Date().toISOString(),
         "reminder-scheduler",
-        householdId(),
+        householdId,
         row.revision,
       ).run();
     if (result.meta.changes) return;
@@ -173,19 +177,35 @@ export async function runAutomaticReminders(
   if (!db || !gmailConfig(env)) return summary;
   summary.configured = true;
   await ensureEmailTables(db);
-  const connection = await gmailConnection(db);
-  if (!connection) return summary;
-  summary.connected = true;
-  const row = await readHousehold(db);
-  if (!row) return summary;
+  const rows = await db.prepare("SELECT household_id FROM gmail_connections ORDER BY household_id")
+    .all<{ household_id: string }>();
+  for (const { household_id: householdId } of rows.results || []) {
+    const connection = await gmailConnection(db, householdId);
+    if (!connection) continue;
+    summary.connected = true;
+    await sendHouseholdReminders(env, db, householdId, connection, options, summary);
+  }
+  return summary;
+}
+
+async function sendHouseholdReminders(
+  env: Cloudflare.Env,
+  db: D1Database,
+  householdId: string,
+  connection: NonNullable<Awaited<ReturnType<typeof gmailConnection>>>,
+  options: { now?: Date; appUrl?: string },
+  summary: ReminderRunSummary,
+): Promise<void> {
+  const row = await readHousehold(db, householdId);
+  if (!row) return;
   let state: HouseholdState;
   try {
     state = JSON.parse(row.state_json) as HouseholdState;
   } catch {
-    return summary;
+    return;
   }
   const due = dueReminderSchedules(state, options.now || new Date());
-  summary.due = due.length;
+  summary.due += due.length;
   const appUrl = safeAppUrl(options.appUrl || env.BILL_BASKET_APP_URL);
 
   for (const entry of due) {
@@ -195,7 +215,7 @@ export async function runAutomaticReminders(
       continue;
     }
     const now = new Date().toISOString();
-    if (!await claimDelivery(db, entry.deliveryId, entry.monthKey, entry.email, now)) {
+    if (!await claimDelivery(db, householdId, entry.deliveryId, entry.monthKey, entry.email, now)) {
       summary.skipped += 1;
       continue;
     }
@@ -207,21 +227,20 @@ export async function runAutomaticReminders(
         subject: draft.subject,
         message: draft.message,
       });
-      await markDeliverySent(db, entry.deliveryId, entry.monthKey, result.id);
-      await patchSchedule(db, entry.scheduleId, {
+      await markDeliverySent(db, householdId, entry.deliveryId, entry.monthKey, result.id);
+      await patchSchedule(db, householdId, entry.scheduleId, {
         lastSentMonth: entry.monthKey,
         lastSentAt: new Date().toISOString(),
         lastSendError: "",
       });
-      await clearGmailConnectionError(db);
+      await clearGmailConnectionError(db, householdId);
       summary.sent += 1;
     } catch (error) {
       const message = errorMessage(error);
-      await markDeliveryFailed(db, entry.deliveryId, entry.monthKey, message);
-      await patchSchedule(db, entry.scheduleId, { lastSendError: message });
-      await setGmailConnectionError(db, message);
+      await markDeliveryFailed(db, householdId, entry.deliveryId, entry.monthKey, message);
+      await patchSchedule(db, householdId, entry.scheduleId, { lastSendError: message });
+      await setGmailConnectionError(db, message, householdId);
       summary.failed += 1;
     }
   }
-  return summary;
 }

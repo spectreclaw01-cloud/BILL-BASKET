@@ -17,6 +17,10 @@
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next --ignore-pattern public/assets --ignore-pattern .wrangler --ignore-pattern .vinext",
     "test:receipt-intelligence": "node scripts/receipt-intelligence-regression.mjs",
     "test:gmail-reminders": "node --experimental-strip-types scripts/gmail-reminder-regression.ts",
+    "test:household-identity": "node --experimental-strip-types scripts/household-identity-regression.ts",
+    "test:household-invites": "node --experimental-strip-types scripts/household-invites-regression.ts",
+    "test:household-worker": "node scripts/household-worker-regression.mjs",
+    "test:google-signin": "node --experimental-strip-types scripts/google-signin-regression.ts",
     "test:security": "node scripts/security-smoke.mjs",
     "db:generate": "drizzle-kit generate"
   },

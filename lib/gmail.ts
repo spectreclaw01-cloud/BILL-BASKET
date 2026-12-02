@@ -1,4 +1,5 @@
-const HOUSEHOLD_ID = "primary";
+import { ORIGINAL_HOUSEHOLD_ID } from "./household-identity.ts";
+
 const GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send";
 const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -27,6 +28,7 @@ export type GmailConnectionRow = {
 
 export type OAuthState = {
   userId: string;
+  householdId?: string;
   returnTo: string;
   nonce: string;
   exp: number;
@@ -318,15 +320,16 @@ export async function googleAccountEmail(accessToken: string): Promise<string> {
   return email;
 }
 
-export async function gmailConnection(db: D1Database): Promise<GmailConnectionRow | null> {
+export async function gmailConnection(db: D1Database, householdId = ORIGINAL_HOUSEHOLD_ID): Promise<GmailConnectionRow | null> {
   await ensureEmailTables(db);
   return db.prepare(
     "SELECT household_id, connected_by, sender_email, encrypted_refresh_token, token_iv, scopes, created_at, updated_at, last_error FROM gmail_connections WHERE household_id = ?",
-  ).bind(HOUSEHOLD_ID).first<GmailConnectionRow>();
+  ).bind(householdId).first<GmailConnectionRow>();
 }
 
 export async function saveGmailConnection(options: {
   db: D1Database;
+  householdId?: string;
   connectedBy: string;
   senderEmail: string;
   refreshToken: string;
@@ -334,14 +337,15 @@ export async function saveGmailConnection(options: {
   config: GmailConfig;
 }): Promise<void> {
   await ensureEmailTables(options.db);
-  const existing = await gmailConnection(options.db);
+  const householdId = options.householdId || ORIGINAL_HOUSEHOLD_ID;
+  const existing = await gmailConnection(options.db, householdId);
   let refreshToken = options.refreshToken;
   if (!refreshToken && existing && existing.sender_email.toLowerCase() === options.senderEmail.toLowerCase()) {
     refreshToken = await decryptRefreshToken(
       existing.encrypted_refresh_token,
       existing.token_iv,
       options.config.tokenEncryptionKey,
-      `${HOUSEHOLD_ID}:${existing.connected_by}`,
+      `${householdId}:${existing.connected_by}`,
     );
   }
   if (!refreshToken) {
@@ -354,7 +358,7 @@ export async function saveGmailConnection(options: {
   const encrypted = await encryptRefreshToken(
     refreshToken,
     options.config.tokenEncryptionKey,
-    `${HOUSEHOLD_ID}:${options.connectedBy}`,
+    `${householdId}:${options.connectedBy}`,
   );
   const now = new Date().toISOString();
   await options.db.prepare(`INSERT INTO gmail_connections (
@@ -368,7 +372,7 @@ export async function saveGmailConnection(options: {
     scopes = excluded.scopes,
     updated_at = excluded.updated_at,
     last_error = ''`).bind(
-      HOUSEHOLD_ID,
+      householdId,
       options.connectedBy,
       options.senderEmail,
       encrypted.ciphertext,
@@ -485,26 +489,27 @@ export async function revokeGmailConnection(
       body: new URLSearchParams({ token: refreshToken }),
     });
   } finally {
-    await db.prepare("DELETE FROM gmail_connections WHERE household_id = ?").bind(HOUSEHOLD_ID).run();
+    await db.prepare("DELETE FROM gmail_connections WHERE household_id = ?").bind(connection.household_id).run();
   }
 }
 
-export async function setGmailConnectionError(db: D1Database, error: string): Promise<void> {
+export async function setGmailConnectionError(db: D1Database, error: string, householdId = ORIGINAL_HOUSEHOLD_ID): Promise<void> {
   await db.prepare(
     "UPDATE gmail_connections SET last_error = ?, updated_at = ? WHERE household_id = ?",
-  ).bind(String(error || "").slice(0, 500), new Date().toISOString(), HOUSEHOLD_ID).run();
+  ).bind(String(error || "").slice(0, 500), new Date().toISOString(), householdId).run();
 }
 
-export async function clearGmailConnectionError(db: D1Database): Promise<void> {
+export async function clearGmailConnectionError(db: D1Database, householdId = ORIGINAL_HOUSEHOLD_ID): Promise<void> {
   await db.prepare(
     "UPDATE gmail_connections SET last_error = '', updated_at = ? WHERE household_id = ?",
-  ).bind(new Date().toISOString(), HOUSEHOLD_ID).run();
+  ).bind(new Date().toISOString(), householdId).run();
 }
 
 export async function reserveManualSendQuota(
   db: D1Database,
   userId: string,
   now = new Date(),
+  householdId = ORIGINAL_HOUSEHOLD_ID,
 ): Promise<boolean> {
   await ensureEmailTables(db);
   const hourBucket = `${now.toISOString().slice(0, 13)}:00:00.000Z`;
@@ -515,7 +520,7 @@ export async function reserveManualSendQuota(
     send_count = email_send_quotas.send_count + 1,
     updated_at = excluded.updated_at
   WHERE email_send_quotas.send_count < 20`).bind(
-    HOUSEHOLD_ID,
+    householdId,
     userId,
     hourBucket,
     now.toISOString(),
@@ -529,20 +534,17 @@ export async function recordManualSend(
   db: D1Database,
   userId: string,
   recipientEmail: string,
+  householdId = ORIGINAL_HOUSEHOLD_ID,
 ): Promise<void> {
   const cutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
   await db.batch([
     db.prepare(
       "INSERT INTO email_send_events (id, household_id, sent_by, recipient_email, created_at) VALUES (?, ?, ?, ?, ?)",
-    ).bind(crypto.randomUUID(), HOUSEHOLD_ID, userId, recipientEmail, new Date().toISOString()),
+    ).bind(crypto.randomUUID(), householdId, userId, recipientEmail, new Date().toISOString()),
     db.prepare("DELETE FROM email_send_events WHERE created_at < ?").bind(cutoff),
   ]);
 }
 
 export function gmailScope(): string {
   return GMAIL_SEND_SCOPE;
-}
-
-export function householdId(): string {
-  return HOUSEHOLD_ID;
 }

@@ -8,5 +8,8 @@ declare namespace Cloudflare {
     OAUTH_STATE_SECRET?: string;
     REMINDER_CRON_SECRET?: string;
     BILL_BASKET_APP_URL?: string;
+    BILL_BASKET_OWNER_EMAIL?: string;
+    GOOGLE_SIGNIN_CLIENT_ID?: string;
+    GOOGLE_SIGNIN_CLIENT_SECRET?: string;
   }
 }
