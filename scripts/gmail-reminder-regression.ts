@@ -10,6 +10,7 @@ import {
 import {
   allowedRecipientEmails,
   dueReminderSchedules,
+  normalizedEmail,
   pendingBalanceFor,
   reminderDraft,
 } from "../lib/reminder-engine.ts";
@@ -43,6 +44,11 @@ const raw = buildRawMessage({
 const mime = new TextDecoder().decode(base64UrlDecode(raw));
 assert.match(mime, /^From: Bill Basket <sender@example\.com>\r\nTo: recipient@example\.com Bcc: attacker@example\.com\r\n/u);
 assert.equal((mime.match(/\r\nBcc:/gu) || []).length, 0, "Header injection must not create a Bcc header");
+
+assert.equal(normalizedEmail(" Roomie+Bills@Example.COM "), "roomie+bills@example.com");
+assert.equal(normalizedEmail("missing-domain@example"), "");
+assert.equal(normalizedEmail("double..dot@example.com"), "");
+assert.equal(normalizedEmail(`a${".a".repeat(20_000)}@example.com`), "", "Oversized input must fail before parsing");
 
 const state = {
   members: [

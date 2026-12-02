@@ -215,7 +215,35 @@ export function reminderDraft(options: {
 
 export function normalizedEmail(value: unknown): string {
   const email = String(value || "").trim().toLowerCase();
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email) && email.length <= 254 ? email : "";
+  if (!email || email.length > 254) return "";
+
+  const at = email.indexOf("@");
+  if (at <= 0 || at > 64 || at !== email.lastIndexOf("@") || at === email.length - 1) return "";
+
+  for (let index = 0; index < email.length; index += 1) {
+    const code = email.charCodeAt(index);
+    if (code <= 32 || code === 127) return "";
+  }
+
+  const local = email.slice(0, at);
+  if (local.startsWith(".") || local.endsWith(".") || local.includes("..")) return "";
+
+  const domain = email.slice(at + 1);
+  if (domain.length > 253 || domain.startsWith(".") || domain.endsWith(".")) return "";
+  const labels = domain.split(".");
+  if (labels.length < 2) return "";
+
+  for (const label of labels) {
+    if (!label || label.length > 63 || label.startsWith("-") || label.endsWith("-")) return "";
+    for (let index = 0; index < label.length; index += 1) {
+      const code = label.charCodeAt(index);
+      const isNumber = code >= 48 && code <= 57;
+      const isLowercaseLetter = code >= 97 && code <= 122;
+      if (!isNumber && !isLowercaseLetter && code !== 45) return "";
+    }
+  }
+
+  return email;
 }
 
 export function allowedRecipientEmails(state: HouseholdState): Set<string> {
