@@ -33,6 +33,10 @@ const mf = new Miniflare({
     BILL_BASKET_OWNER_EMAIL: owner,
     GOOGLE_SIGNIN_CLIENT_ID: 'test-client-id',
     GOOGLE_SIGNIN_CLIENT_SECRET: 'test-client-secret',
+    GOOGLE_OAUTH_CLIENT_ID: 'test-mail-client',
+    GOOGLE_OAUTH_CLIENT_SECRET: 'test-mail-client-secret',
+    GMAIL_TOKEN_ENCRYPTION_KEY: 'synthetic-mail-encryption-key-example',
+    OAUTH_STATE_SECRET: 'synthetic-mail-oauth-signing-key-example',
   },
   assets: { directory: resolve(app, 'dist/client'), routerConfig: { has_user_worker: true } },
   d1Databases: { DB: 'bill-basket-qa' },
@@ -152,6 +156,53 @@ try {
   };
   const codeA = await issue('person-a',firstMemberEmail);
   const codeB = await issue('person-b',secondMemberEmail);
+  const emailInvite = (memberId, email, existingCode) => json(host, '/api/invites', 'POST', {
+    memberId, email, existingCode, delivery: 'email',
+  });
+  const disconnected = await emailInvite('person-a', firstMemberEmail, codeA);
+  assert.equal(disconnected.status, 409);
+  assert.equal((await disconnected.json()).needsGmail, true);
+  assert.equal((await emailInvite('person-a', 'other,@test.example', codeA)).status, 400);
+  const connect = await request(host, '/api/gmail/connect');
+  assert.equal(connect.status, 302);
+  const gmailState = new URL(connect.headers.get('location')).searchParams.get('state');
+  assert.ok(gmailState);
+  google.get('https://oauth2.googleapis.com').intercept({ path: '/token', method: 'POST' })
+    .reply(200, { access_token: 'test-mail-profile', refresh_token: 'test-gmail-refresh', scope: 'https://www.googleapis.com/auth/gmail.send' });
+  google.get('https://openidconnect.googleapis.com').intercept({
+    path: '/v1/userinfo', method: 'GET', headers: { authorization: 'Bearer test-mail-profile' },
+  }).reply(200, { email: 'sender@test.example', email_verified: true });
+  const connected = await request(host, '/api/gmail/callback?code=mock-gmail-code&state=' + gmailState);
+  assert.match(connected.headers.get('location'), /gmail=connected/);
+  let deliveredBody;
+  google.get('https://oauth2.googleapis.com').intercept({ path: '/token', method: 'POST' })
+    .reply(200, { access_token: 'test-mail-delivery' }).times(2);
+  google.get('https://gmail.googleapis.com').intercept({
+    path: '/gmail/v1/users/me/messages/send', method: 'POST',
+    headers: { authorization: 'Bearer test-mail-delivery' },
+  }).reply(200, (options) => {
+    deliveredBody = new Response(options.body).json()
+      .then(({ raw }) => Buffer.from(raw, 'base64url').toString('utf8'));
+    return { id: 'mock-invitation-message' };
+  });
+  const emailed = await emailInvite('person-a', firstMemberEmail, codeA);
+  assert.equal(emailed.status, 201);
+  assert.deepEqual(await emailed.json(), { code: codeA, emailSent: true });
+  const deliveredEmail = await deliveredBody;
+  assert.match(deliveredEmail, /^To: first-member@test\.example$/m);
+  const deliveredLink = new URL(deliveredEmail.split('\r\n').find((line) => line.startsWith(origin)));
+  assert.equal(deliveredLink.search, '', 'Keep the invite out of server request logs');
+  assert.equal(deliveredLink.hash, '#invite=' + codeA);
+  google.get('https://gmail.googleapis.com').intercept({
+    path: '/gmail/v1/users/me/messages/send', method: 'POST',
+  }).reply(503, { error: { message: 'Test mail provider failure' } });
+  const fallback = await emailInvite('person-b', secondMemberEmail, codeB);
+  assert.equal(fallback.status, 201);
+  const fallbackPayload = await fallback.json();
+  assert.equal(fallbackPayload.code, codeB);
+  assert.equal(fallbackPayload.emailSent, false);
+  assert.match(fallbackPayload.error, /copy and share the code/);
+
   const beforeInvites = (await getState(host)).revision;
   assert.match((await redeem(outside, codeA)).headers.get('location'), /invite=invalid/);
   assert.equal((await request(outside, '/api/sync')).status, 401);
@@ -207,7 +258,7 @@ try {
   assert.equal((await request(outside, '/api/gmail/status')).status, 401);
   assert.equal((await request(b, '/api/sync', {method:'DELETE'})).status, 403);
 
-  console.log('PASS: production Worker, Google sign-in, self-serve household creation, separate households and photos, invite redemption, receipt/basket/payment sync, and sign-out.');
+  console.log('PASS: production Worker, Google sign-in, self-serve household creation, separate households and photos, emailed and manual invites, receipt/basket/payment sync, and sign-out.');
 } finally {
   await mf.dispose();
   await google.close();

@@ -71,6 +71,22 @@ export async function createHouseholdInvite(
   return inserted.meta.changes ? code : null;
 }
 
+export async function findActiveInviteCode(
+  db: D1Database,
+  householdId: string,
+  memberId: string,
+  email: string,
+  code: string,
+  now = new Date().toISOString(),
+): Promise<string | null> {
+  const row = await db.prepare(`SELECT 1 FROM household_invites AS target
+    JOIN households AS h ON h.id = target.household_id
+    WHERE h.id = ? AND target.member_id = ? AND target.invite_email = ? AND target.code_hash = ?
+      AND target.redeemed_at IS NULL AND target.expires_at > ? AND ${AVAILABLE_BASKET}`)
+    .bind(householdId, memberId, email, await inviteCodeHash(code), now).first();
+  return row ? code : null;
+}
+
 export async function redeemHouseholdInvite(
   db: D1Database,
   user: AuthenticatedHouseholdUser,

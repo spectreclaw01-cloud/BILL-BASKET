@@ -4252,13 +4252,50 @@ svg {
 }
 
 #household-invite-settings {
-  padding: .75rem;
-  border: 1px solid currentColor;
+  min-width: 0;
+  padding: .85rem;
+  border: 1px solid var(--line);
   border-radius: .75rem;
 }
 
+#household-invite-settings legend {
+  padding-inline: .3rem;
+  font-weight: 650;
+}
+
+#household-invite-settings label {
+  display: grid;
+  gap: .3rem;
+  color: var(--ink-soft);
+  font-size: .875rem;
+}
+
+#household-invite-settings select,
+#household-invite-settings input {
+  width: 100%;
+  min-width: 0;
+  padding: .55rem .65rem;
+  border: 1px solid var(--line);
+  border-radius: .55rem;
+  background: var(--surface-tint);
+  color: var(--ink);
+  font: inherit;
+}
+
+.invite-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: .5rem;
+}
+
 #household-invite-result {
+  color: var(--ink-soft);
+  font-size: .875rem;
   overflow-wrap: anywhere;
+}
+
+#household-invite-result:empty {
+  display: none;
 }
 
 .person-role {
