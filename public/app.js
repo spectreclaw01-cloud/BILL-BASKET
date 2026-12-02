@@ -1,4 +1,4 @@
-(() => {
+(async () => {
   'use strict';
 
   const householdApp = document.querySelector('[data-household-app]');
@@ -8,14 +8,25 @@
   const ReceiptIntelligence = window.BillBasketReceiptIntelligence;
   const PURIFY_CONFIG = Object.freeze({
     USE_PROFILES: { html: true, svg: true, svgFilters: true },
-    ADD_ATTR: ['target']
+    ADD_TAGS: ['use'],
+    ADD_ATTR: ['target', 'aria-current']
   });
   if (!DOMPurify || typeof DOMPurify.sanitize !== 'function') {
     throw new Error('HTML sanitizer unavailable.');
   }
+  DOMPurify.addHook('uponSanitizeAttribute', (node, attribute) => {
+    if (node.localName === 'use' && /^(?:xlink:)?href$/.test(attribute.attrName)) {
+      if (!/^#i-[a-z-]+$/.test(attribute.attrValue)) attribute.keepAttr = false;
+    }
+  });
   if (!ReceiptIntelligence || typeof ReceiptIntelligence.enrichReceipt !== 'function') {
     throw new Error('Receipt intelligence unavailable.');
   }
+
+  const [{ allocateReceipt, settleReceipt }, { retailerProductForItem }] = await Promise.all([
+    import('./receipt-allocation.mjs?v=1'),
+    import('./retailer-products.mjs?v=1'),
+  ]);
 
   const householdSuffix = householdApp.dataset.householdId === 'primary'
     ? '' : `.${householdApp.dataset.householdId}`;
@@ -51,6 +62,9 @@
   const THEME_ICONS = { auto: '#i-auto-theme', light: '#i-sun', dark: '#i-moon' };
   const themeMedia = window.matchMedia('(prefers-color-scheme: dark)');
   let themeMode = 'auto';
+  let activeDrag = null;
+  let preparingReceipt = false;
+  let lastAssignment = null;
   const DEFAULT_MEMBERS = [
     { id: 'house', name: 'House', email: '', initial: 'H', color: '#2e8067', soft: '#e4f3ed', role: 'house' },
     { id: 'person-a', name: 'Person 1', email: '', initial: 'A', color: '#7468b8', soft: '#eeeafd', role: 'member' },
@@ -191,15 +205,6 @@
     return next;
   }
 
-  function formatDateLong(iso, options = {}) {
-    return new Intl.DateTimeFormat('en-US', {
-      weekday: options.weekday || 'long',
-      month: 'long',
-      day: 'numeric',
-      ...(options.year ? { year: 'numeric' } : {})
-    }).format(parseLocalDate(iso));
-  }
-
   function formatDateShort(iso) {
     return new Intl.DateTimeFormat('en-US', {
       month: 'short',
@@ -319,6 +324,18 @@
       || /^\/api\/media\/product-[a-z0-9-]{8,100}$/i.test(source);
   }
 
+  function suggestedRetailProduct(receipt, item) {
+    if (!item || item.barcode || itemHasVerifiedPhoto(item)) return null;
+    const store = ReceiptIntelligence.identifyStore(receipt?.merchant)?.id;
+    return store && (retailerProductForItem(store, item.name) || retailerProductForItem(store, item.rawName || ''));
+  }
+
+  function itemPhotoSource(item, receipt = getReceipt()) {
+    const suggestion = suggestedRetailProduct(receipt, item);
+    if (suggestion) return `/api/products/${suggestion.barcode}/image`;
+    return safeImageSrc(item.image, PRODUCT_PLACEHOLDER_IMAGE);
+  }
+
   function categoryLabel(category) {
     const labels = {
       produce: 'Produce',
@@ -411,6 +428,9 @@
       totalInferred: Boolean(receipt?.totalInferred),
       items,
       reconciliation,
+      paidBy: normalizeBasketId(receipt?.paidBy),
+      houseSplitMembers: Array.isArray(receipt?.houseSplitMembers)
+        ? [...new Set(receipt.houseSplitMembers.slice(0, 32).map(normalizeBasketId).filter(Boolean))] : [],
       paymentStatus: normalizePaymentStatus(receipt?.paymentStatus)
     };
   }
@@ -491,7 +511,7 @@
       const loaded = JSON.parse(raw);
       if (!loaded || !Array.isArray(loaded.receipts)) return seedState();
       loaded.version = 2;
-      loaded.view = ['dashboard', 'calendar', 'recurring', 'receipts'].includes(loaded.view) ? loaded.view : 'dashboard';
+      loaded.view = ['dashboard', 'balances', 'calendar', 'recurring', 'receipts'].includes(loaded.view) ? loaded.view : 'dashboard';
       loaded.calendarMonth = loaded.calendarMonth || monthStartISO();
       loaded.selectedDate = loaded.selectedDate || localISO();
       loaded.recurringCharges = Array.isArray(loaded.recurringCharges)
@@ -595,7 +615,7 @@
     document.documentElement.dataset.themeMode = themeMode;
     document.documentElement.style.colorScheme = resolved;
     document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
-      meta.setAttribute('content', resolved === 'dark' ? '#0b1511' : '#123c31');
+      meta.setAttribute('content', resolved === 'dark' ? '#211b18' : '#faf8f5');
     });
     const button = $('#theme-toggle');
     if (button) {
@@ -686,7 +706,7 @@
   }
 
   async function pullSharedState(force = false) {
-    if (!syncRuntime.ready || syncRuntime.saving || (!force && (syncRuntime.dirty || document.hidden || state.ocr))) return;
+    if (!syncRuntime.ready || syncRuntime.saving || (!force && (syncRuntime.dirty || document.hidden || state.ocr || activeDrag))) return;
     try {
       const payload = await requestSharedState(syncRuntime.revision);
       setSignedInUser(payload.user);
@@ -949,12 +969,13 @@
   }
 
   function receiptNeedsAction(receipt) {
-    return Boolean(receipt?.totalInferred || receipt?.reconciliation?.needsAction || receiptActionItems(receipt).length);
+    return Boolean(receipt?.totalInferred || receipt?.reconciliation?.needsAction
+      || receiptActionItems(receipt).length || (receipt?.total && receiptSubtotal(receipt) > Number(receipt.total)));
   }
 
   function receiptIsReady(receipt) {
     return Boolean(receipt?.items?.length)
-      && receipt.items.every((item) => item.assignedTo)
+      && receipt.items.every((item) => BASKETS.some((basket) => basket.id === item.assignedTo))
       && !receiptNeedsAction(receipt);
   }
 
@@ -972,34 +993,34 @@
   }
 
   function calculateReceipt(receipt) {
-    const itemSubtotal = receiptSubtotal(receipt);
-    const receiptTotal = Number(receipt.total) || itemSubtotal;
-    const extras = Math.max(0, roundMoney(receiptTotal - itemSubtotal));
-    const results = {};
-    for (const basket of BASKETS) {
-      const items = (receipt.items || []).filter((item) => item.assignedTo === basket.id);
-      const itemTotal = roundMoney(items.reduce((sum, item) => sum + Number(item.price || 0), 0));
-      const taxShare = itemSubtotal > 0 ? roundMoney(extras * (itemTotal / itemSubtotal)) : 0;
-      results[basket.id] = {
-        items,
-        itemTotal,
-        taxShare,
-        total: roundMoney(itemTotal + taxShare),
-        confirmed: items.filter((item) => item.confirmed).length
-      };
-    }
-    const unassigned = (receipt.items || []).filter((item) => !item.assignedTo);
-    const unassignedTotal = roundMoney(unassigned.reduce((sum, item) => sum + Number(item.price || 0), 0));
+    const items = receipt.items || [];
+    const ids = BASKETS.map((basket) => basket.id);
+    const { itemCents, receiptCents, extraCents, groups } = allocateReceipt(receipt, ids);
+    const baskets = Object.fromEntries(ids.map((id) => {
+      const assignedItems = items.filter((item) => item.assignedTo === id);
+      const allocation = groups.get(id);
+      const subtotal = allocation?.itemCents || 0;
+      const extras = allocation?.extraCents || 0;
+      return [id, {
+        items: assignedItems,
+        itemTotal: subtotal / 100,
+        taxShare: extras / 100,
+        total: (subtotal + extras) / 100,
+        confirmed: assignedItems.filter((item) => item.confirmed).length,
+      }];
+    }));
+    const unassigned = items.filter((item) => !ids.includes(item.assignedTo));
+    const remaining = groups.get('');
     return {
-      itemSubtotal,
-      receiptTotal,
-      extras,
-      baskets: results,
+      itemSubtotal: itemCents / 100,
+      receiptTotal: receiptCents / 100,
+      extras: extraCents / 100,
+      baskets,
       unassigned,
-      unassignedTotal,
-      assignedCount: (receipt.items || []).length - unassigned.length,
-      confirmedCount: (receipt.items || []).filter((item) => item.confirmed).length,
-      itemCount: (receipt.items || []).length
+      unassignedTotal: (remaining.itemCents + remaining.extraCents) / 100,
+      assignedCount: items.length - unassigned.length,
+      confirmedCount: items.filter((item) => item.confirmed).length,
+      itemCount: items.length,
     };
   }
 
@@ -1378,9 +1399,9 @@
   }
 
   function setView(view) {
-    if (!['dashboard', 'calendar', 'recurring', 'receipts'].includes(view)) return;
+    if (!['dashboard', 'balances', 'calendar', 'recurring', 'receipts'].includes(view)) return;
     state.view = view;
-    persistState();
+    persistState({ remote: false });
     renderAll();
     window.scrollTo({ top: 0, behavior: 'smooth' });
     closeMobileMenu();
@@ -1397,19 +1418,21 @@
   }
 
   function renderChrome() {
-    const today = localISO();
-    $('#today-label').textContent = formatDateLong(today);
     $$('.nav-item, [data-view-link="dashboard"].brand').forEach((element) => {
-      element.classList.toggle('is-active', element.dataset.viewLink === state.view);
+      const section = { receipts: 'dashboard', recurring: 'calendar' }[state.view] || state.view;
+      const current = element.dataset.viewLink === section;
+      element.classList.toggle('is-active', current);
+      if (element.classList.contains('nav-item')) {
+        if (current) element.setAttribute('aria-current', 'page');
+        else element.removeAttribute('aria-current');
+      }
     });
     $$('.view').forEach((view) => {
       view.classList.toggle('is-active', view.id === `${state.view}-view`);
     });
-    const householdSummary = $('#household-summary');
-    if (householdSummary) householdSummary.textContent = `${BASKETS.length} baskets · 1 shared budget`;
     const householdAvatars = $('#household-avatars');
     if (householdAvatars) {
-      householdAvatars.innerHTML = DOMPurify.sanitize(BASKETS.slice(0, 4).map((basket) => `<span class="avatar" style="background:${safeCssColor(basket.soft, '#e4f3ed')};color:${safeCssColor(basket.color)}">${escapeHtml(basket.initial)}</span>`).join(''), PURIFY_CONFIG);
+      householdAvatars.innerHTML = DOMPurify.sanitize(BASKETS.filter((basket) => basket.role !== 'house').map((basket) => `<span class="avatar" title="${escapeHtml(basket.name)}" style="background:${safeCssColor(basket.soft, '#e4f3ed')};color:${safeCssColor(basket.color)}">${escapeHtml(basket.initial)}</span>`).join(''), PURIFY_CONFIG);
     }
     const basketLegend = $('#basket-legend');
     if (basketLegend) {
@@ -1419,99 +1442,161 @@
 
   function renderDashboard() {
     const month = state.calendarMonth || monthStartISO();
-    const monthReceipts = state.receipts.filter((receipt) => String(receipt.date || '').startsWith(month.slice(0, 7)));
-    const monthLabel = formatMonth(month);
-    const totals = Object.fromEntries(BASKETS.map((basket) => [basket.id, 0]));
-    const counts = Object.fromEntries(BASKETS.map((basket) => [basket.id, 0]));
-    const recurringCounts = Object.fromEntries(BASKETS.map((basket) => [basket.id, 0]));
-    let monthTotal = 0;
-
-    monthReceipts.forEach((receipt) => {
-      const calc = calculateReceipt(receipt);
-      monthTotal += calc.receiptTotal;
-      BASKETS.forEach((basket) => {
-        totals[basket.id] += calc.baskets[basket.id].total;
-        counts[basket.id] += calc.baskets[basket.id].items.length;
-      });
-    });
-
-    const monthRecurring = getRecurringOccurrences(monthStartISO(month), monthEndISO(month));
-    monthRecurring.forEach((occurrence) => {
-      const amount = Number(occurrence.charge.amount) || 0;
-      monthTotal += amount;
-      if (totals[occurrence.charge.basketId] !== undefined) {
-        totals[occurrence.charge.basketId] += amount;
-        recurringCounts[occurrence.charge.basketId] += 1;
-      }
-    });
-
-    const summaryLabel = $('.summary-label-row span:last-child');
-    if (summaryLabel) summaryLabel.textContent = `${monthLabel.split(' ')[0]} at a glance`;
-    $('#month-total').textContent = formatCurrency(monthTotal);
-    const unassignedTotal = monthReceipts.reduce((sum, receipt) => sum + calculateReceipt(receipt).unassignedTotal, 0);
-    $('#month-summary-meta').textContent = `${monthReceipts.length} receipt${monthReceipts.length === 1 ? '' : 's'} · ${monthRecurring.length} recurring charge${monthRecurring.length === 1 ? '' : 's'} · ${formatCurrency(unassignedTotal)} unassigned`;
-    const summaryMembers = $('#summary-members');
-    if (summaryMembers) {
-      summaryMembers.innerHTML = DOMPurify.sanitize(BASKETS.map((basket) => {
-        const itemLabel = `${counts[basket.id]} item${counts[basket.id] === 1 ? '' : 's'}`;
-        const recurringLabel = recurringCounts[basket.id] ? ` · ${recurringCounts[basket.id]} recurring` : '';
-        return `<div class="summary-person" style="--member-color:${safeCssColor(basket.color)};--member-soft:${safeCssColor(basket.soft, '#e4f3ed')}">
-          <span class="person-dot">${escapeHtml(basket.initial)}</span>
-          <div><span>${escapeHtml(basket.name)}</span><strong>${formatCurrency(totals[basket.id])}</strong></div>
-          <small>${itemLabel}${recurringLabel}</small>
-        </div>`;
-      }).join(''), PURIFY_CONFIG);
-    }
-
-    renderRecurringStrip(monthStartISO(month), monthEndISO(month));
+    const monthReceipts = state.receipts.filter((receipt) => receipt.date.startsWith(month.slice(0, 7)));
+    const receipt = getReceipt();
+    $('#dashboard-title').textContent = formatMonth(month);
+    $('#month-total').textContent = formatCurrency(monthReceipts.reduce((sum, entry) => sum + calculateReceipt(entry).receiptTotal, 0));
+    $('#month-summary-meta').textContent = `${monthReceipts.length} receipt${monthReceipts.length === 1 ? '' : 's'}`;
+    $('#dashboard-view').classList.toggle('has-active-receipt', Boolean(receipt));
+    $('#basket-details').hidden = !receipt;
+    renderRecentReceipts(monthReceipts);
+    renderDueSoon();
+    renderWorkspace(receipt);
+    renderBaskets(receipt);
+    renderAssignmentTray(receipt);
+    renderBalances(month, monthReceipts);
     renderMonthlyReminders();
     renderExpenseChart('#dashboard-expense-chart', '#dashboard-expense-chart-legend');
     renderPriceWatch('#dashboard-price-watch', '#dashboard-price-watch-count');
-    const active = getReceipt();
-    renderWorkspace(active);
-    renderBaskets(active);
   }
 
-  function renderRecurringStrip(rangeStart, rangeEnd) {
-    const container = $('#recurring-strip');
-    if (!container) return;
-    const occurrences = getRecurringOccurrences(rangeStart, rangeEnd);
-    const total = occurrences.reduce((sum, occurrence) => sum + Number(occurrence.charge.amount || 0), 0);
-    const hasCharges = (state.recurringCharges || []).length > 0;
+  function renderRecentReceipts(monthReceipts) {
+    const month = state.calendarMonth || monthStartISO();
+    const list = monthReceipts || state.receipts.filter((receipt) => receipt.date.startsWith(month.slice(0, 7)));
+    const query = $('#dashboard-receipt-search').value.trim().toLowerCase();
+    const visible = list.filter((receipt) => `${receipt.merchant} ${receipt.items.map((item) => item.name).join(' ')}`.toLowerCase().includes(query))
+      .sort((left, right) => right.date.localeCompare(left.date) || String(right.createdAt || '').localeCompare(String(left.createdAt || '')));
+    $('#dashboard-receipt-count').textContent = `${visible.length} receipt${visible.length === 1 ? '' : 's'}`;
+    $('#dashboard-receipt-list').innerHTML = DOMPurify.sanitize(visible.length
+      ? visible.map((receipt) => {
+          const current = receipt.id === state.activeReceiptId;
+          const store = ReceiptIntelligence.identifyStore(receipt.merchant);
+          const payer = BASKETS.find((basket) => basket.id === receipt.paidBy && basket.role !== 'house');
+          return `<button type="button" class="calm-receipt-row ${current ? 'is-selected' : ''}" draggable="${Boolean(receipt.items.length)}"
+            data-action="open-receipt" data-receipt-id="${escapeHtml(receipt.id)}" data-drag-receipt="${escapeHtml(receipt.id)}" ${current ? 'aria-current="true"' : ''}>
+            <span class="calm-row-icon">${icon(store ? 'basket' : 'receipt')}</span>
+            <span class="calm-row-copy"><strong>${escapeHtml(receipt.merchant || 'Receipt')}</strong>
+              <small>${formatDateShort(receipt.date)} · ${payer ? `Paid by ${escapeHtml(payer.name)} · ` : ''}${statusLabel(receipt)}</small></span>
+            <strong class="calm-amount">${formatCurrency(calculateReceipt(receipt).receiptTotal)}</strong>
+          </button>`;
+        }).join('')
+      : `<p class="calm-empty">${query ? 'No receipts match your search.' : 'No receipts this month.'}</p>`, PURIFY_CONFIG);
+  }
 
-    if (!occurrences.length) {
-      container.className = 'recurring-strip is-empty';
-      container.innerHTML = DOMPurify.sanitize(`
-        <span class="recurring-strip-icon">${icon('repeat')}</span>
-        <div class="recurring-strip-copy">
-          <div class="recurring-strip-title"><strong>${hasCharges ? 'No recurring bills due here' : 'Add your repeating bills once'}</strong></div>
-          <p>${hasCharges ? 'Nothing is scheduled for this month, or the bills are paused.' : 'Rent, internet, PG&E, parking, and subscriptions will appear here and on the calendar.'}</p>
-        </div>
-        <div class="recurring-strip-actions">
-          ${hasCharges ? `<button class="text-button" data-view-link="recurring">Manage schedule</button>` : ''}
-          <button class="button button-outline" data-action="open-recurring">${icon('plus')} Add recurring</button>
-        </div>`, PURIFY_CONFIG);
-      return;
+  function renderDueSoon() {
+    const today = localISO();
+    const due = getRecurringOccurrences(today, localISO(addDays(parseLocalDate(today), 30)))
+      .filter(({ charge, date }) => !recurringOccurrencePaid(charge, date))
+      .sort((left, right) => left.date.localeCompare(right.date)).slice(0, 4);
+    $('#recurring-strip').innerHTML = DOMPurify.sanitize(`<header class="calm-card-header"><h2>Due soon</h2>
+      <button class="text-button" data-view-link="calendar">Planner</button></header>
+      ${due.length ? due.map(({ charge, date }) => `<button type="button" class="calm-receipt-row" data-action="open-planned-day" data-date="${escapeHtml(date)}">
+        <span class="calm-row-icon">${icon(recurringCategory(charge.category).icon)}</span>
+        <span class="calm-row-copy"><strong>${escapeHtml(charge.name)}</strong><small>${formatDateShort(date)}</small></span>
+        <strong class="calm-amount">${formatCurrency(charge.amount)}</strong></button>`).join('')
+        : '<p class="calm-empty">No bills due in the next 30 days.</p>'}`, PURIFY_CONFIG);
+  }
+
+  function renderAssignmentTray(receipt) {
+    const tray = $('#assignment-tray');
+    const calc = receipt ? calculateReceipt(receipt) : null;
+    const canUndo = lastAssignment && assignmentUnchanged(lastAssignment);
+    tray.innerHTML = DOMPurify.sanitize(`<header class="calm-card-header"><h2 tabindex="-1">Baskets</h2>
+      ${canUndo ? '<button class="button button-outline" data-action="undo-assignment">Undo</button>' : ''}
+      </header><div class="tray-targets">
+      ${BASKETS.map((basket) => `<button type="button" class="tray-target" data-drop-basket="${escapeHtml(basket.id)}" data-action="assign-receipt"
+        data-basket="${escapeHtml(basket.id)}" aria-label="Assign entire receipt to ${escapeHtml(basket.name)}" aria-disabled="${!calc?.itemCount}">
+        ${memberMarker(basket)}<span>${escapeHtml(basket.name)}</span>${calc ? `<strong>${formatCurrency(calc.baskets[basket.id].total)}</strong>` : ''}
+      </button>`).join('')}
+      <div class="tray-target tray-unassigned" data-drop-basket=""><span>Unassigned</span>
+        ${calc ? `<strong>${formatCurrency(calc.unassignedTotal)}</strong>` : ''}</div>
+      </div>`, PURIFY_CONFIG);
+  }
+
+  function memberMarker(basket) {
+    return `<span class="calm-member-dot" style="background:${safeCssColor(basket.soft, '#e8e2d8')};color:${safeCssColor(basket.color)}">${escapeHtml(basket.initial)}</span>`;
+  }
+
+  function renderBalances(month, receipts) {
+    const people = BASKETS.filter((basket) => basket.role !== 'house');
+    const totals = new Map(people.map((person) => [person.id, { paid: 0, share: 0, allocated: 0 }]));
+    const ids = [...totals.keys()];
+    let houseTotal = 0;
+    let missing = 0;
+    let reconciled = 0;
+    for (const receipt of receipts) {
+      const allocation = calculateReceipt(receipt);
+      houseTotal += allocation.baskets.house?.total || 0;
+      for (const [id, amounts] of totals) amounts.allocated += allocation.baskets[id]?.total || 0;
+      if (receipt.status !== 'complete' || receiptNeedsAction(receipt)) {
+        missing += 1;
+        continue;
+      }
+      const settlement = settleReceipt(receipt, ids);
+      if (settlement.reason) {
+        missing += 1;
+        continue;
+      }
+      reconciled += 1;
+      totals.get(settlement.payer).paid += settlement.receiptCents;
+      for (const [id, share] of settlement.amounts) totals.get(id).share += share;
     }
 
-    const displayed = occurrences.slice(0, 4);
-    container.className = 'recurring-strip';
-    container.innerHTML = DOMPurify.sanitize(`
-      <span class="recurring-strip-icon">${icon('repeat')}</span>
-      <div class="recurring-strip-copy">
-        <div class="recurring-strip-title">
-          <strong>Recurring bills this month</strong>
-          <span>${occurrences.length} charge${occurrences.length === 1 ? '' : 's'}</span>
-        </div>
-        <div class="recurring-mini-list">
-          ${displayed.map((occurrence) => `<span class="recurring-mini ${escapeHtml(occurrence.charge.basketId)}"><i></i><strong>${escapeHtml(occurrence.charge.name)}</strong><span>${formatCurrency(occurrence.charge.amount)}</span></span>`).join('')}
-          ${occurrences.length > displayed.length ? `<span class="recurring-mini"><span>+${occurrences.length - displayed.length} more</span></span>` : ''}
-        </div>
+    const net = people.map((person) => {
+      const amount = totals.get(person.id);
+      return { name: person.name, cents: amount.paid - amount.share };
+    });
+    const creditors = net.filter((entry) => entry.cents > 0);
+    const debtors = net.filter((entry) => entry.cents < 0);
+    const transfers = [];
+    let creditIndex = 0;
+    for (const debtor of debtors) {
+      let due = -debtor.cents;
+      while (due && creditors[creditIndex]) {
+        const creditor = creditors[creditIndex];
+        const amount = Math.min(due, creditor.cents);
+        transfers.push(`<div><span>${escapeHtml(debtor.name)} → ${escapeHtml(creditor.name)}</span><strong>${formatCurrency(amount / 100)}</strong></div>`);
+        due -= amount;
+        creditor.cents -= amount;
+        if (!creditor.cents) creditIndex += 1;
+      }
+    }
+
+    $('#balances-period').textContent = formatMonth(month);
+    $('#balance-summary').innerHTML = DOMPurify.sanitize(`<header class="calm-card-header"><h2>Receipt allocations</h2></header>
+      <div class="balance-list">
+        <div><strong>House</strong><span>${formatCurrency(houseTotal)} shared allocation</span></div>
+        ${people.map((person) => {
+          const amount = totals.get(person.id);
+          return `<div><strong>${escapeHtml(person.name)}</strong><span>${formatCurrency(amount.allocated)} allocated · ${formatCurrency(amount.paid / 100)} paid at checkout · ${formatCurrency(amount.share / 100)} share</span></div>`;
+        }).join('')}
       </div>
-      <div class="recurring-strip-actions">
-        <strong>${formatCurrency(total)}</strong>
-        <button class="button button-outline" data-view-link="recurring">View schedule</button>
-      </div>`, PURIFY_CONFIG);
+      <h3>Settlement for verified splits</h3>
+      ${transfers.length ? `<div class="balance-list">${transfers.join('')}</div>` : `<p class="calm-empty">${reconciled ? 'The verified shares balance.' : 'No receipts with complete settlement details this month.'}</p>`}
+      ${missing ? `<p>${missing} receipt${missing === 1 ? ' still needs' : 's still need'} a finalized split, payer, or House share.</p>` : ''}
+      <p class="calm-empty">These amounts compare who paid at checkout with each person’s share. Payment statuses are tracked in Planner.</p>`, PURIFY_CONFIG);
+  }
+
+  function renderReceiptSplitControls(receipt, people, calc) {
+    if (!calc.baskets.house?.total || !people.length) return '';
+    const selected = receipt.houseSplitMembers || [];
+    const chosen = people.filter((person) => selected.includes(person.id));
+    return `<details class="receipt-settlement">
+      <summary>${chosen.length && chosen.length === selected.length ? `House split evenly across ${chosen.length} ${chosen.length === 1 ? 'person' : 'people'}` : 'Split House evenly'}</summary>
+      <p>Select the people splitting the House allocation. Personal basket items stay with their assigned person.</p>
+      <form id="house-split-form">
+        <div>${people.map((person) => `<label><input type="checkbox" name="house-member" value="${escapeHtml(person.id)}" ${selected.includes(person.id) ? 'checked' : ''}>${escapeHtml(person.name)}</label>`).join('')}</div>
+        <button class="button button-outline" type="submit">Save House split</button>
+      </form>
+    </details>`;
+  }
+
+  function updateReceiptPayer(id) {
+    const receipt = getReceipt();
+    if (!receipt || (id && !BASKETS.some((basket) => basket.id === id && basket.role !== 'house'))) return;
+    receipt.paidBy = id;
+    persistState();
+    renderAll();
   }
 
   function renderRecurringView() {
@@ -1621,161 +1706,90 @@
   function renderWorkspace(receipt) {
     const container = $('#receipt-workspace');
     if (!receipt) {
-      container.innerHTML = DOMPurify.sanitize(`
-        <div class="workspace-card">
-          <div class="receipt-empty">
-            <div>
-              ${icon('receipt')}
-              <strong>No receipt selected</strong>
-              <p>Open a saved receipt to keep working, or upload a new one.</p>
-              <div class="receipt-empty-actions">
-                <button class="button button-primary" data-action="open-upload">${icon('upload')} Add a receipt</button>
-                <button class="button button-outline" data-action="view-receipts">${icon('receipt')} Browse saved receipts</button>
-              </div>
-            </div>
-          </div>
-        </div>`, PURIFY_CONFIG);
+      container.innerHTML = DOMPurify.sanitize(`<section class="calm-card calm-receipt-empty">
+        <span class="calm-row-icon">${icon('receipt')}</span><h2>Choose a receipt</h2>
+        <p>Open a receipt to split its items or add a new one.</p>
+        <button class="button button-outline" data-action="open-upload">${icon('plus')} Add receipt</button>
+      </section>`, PURIFY_CONFIG);
       return;
     }
 
     const calc = calculateReceipt(receipt);
-    const status = receiptStatus(receipt);
-    const progress = calc.itemCount ? Math.round((calc.confirmedCount / calc.itemCount) * 100) : 0;
-    const unassigned = calc.unassigned;
-    const isProcessing = state.ocr && state.ocr.receiptId === receipt.id;
     const finalized = receipt.status === 'complete';
-    const ready = receiptIsReady(receipt);
-    const unconfirmed = Math.max(0, calc.itemCount - calc.confirmedCount);
-    const actionItems = receiptActionItems(receipt);
-    const arithmeticAction = Boolean(receipt.totalInferred || receipt.reconciliation?.needsAction);
-    const actionCount = actionItems.length + (arithmeticAction && !actionItems.some((item) => item.source === 'arithmetic') ? 1 : 0);
-    const receiptOptions = [...state.receipts]
-      .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
-      .map((savedReceipt) => `<option value="${escapeHtml(savedReceipt.id)}" ${savedReceipt.id === receipt.id ? 'selected' : ''}>${escapeHtml(savedReceipt.merchant || 'Receipt')} · ${formatDateShort(savedReceipt.date || localISO())}</option>`)
-      .join('');
-    const finalizeHint = !calc.itemCount
-      ? 'Add at least one item before finalizing.'
-      : actionCount
-        ? `${actionCount} detail${actionCount === 1 ? '' : 's'} need confirmation before finalizing.`
-      : unassigned.length
-        ? `${unassigned.length} item${unassigned.length === 1 ? '' : 's'} still need a basket.`
-        : unconfirmed
-          ? `${unconfirmed} item${unconfirmed === 1 ? '' : 's'} will be confirmed when you finalize.`
-          : 'Everything is assigned and confirmed.';
+    const processing = state.ocr?.receiptId === receipt.id;
+    const arithmeticReview = Boolean(receipt.totalInferred || receipt.reconciliation?.needsAction || calc.itemSubtotal > calc.receiptTotal);
+    const pending = receiptActionItems(receipt).length;
+    const unconfirmed = calc.itemCount - calc.confirmedCount;
+    const hint = !calc.itemCount ? 'Add at least one item before finalizing.'
+      : (pending || arithmeticReview) ? 'Confirm the highlighted details before finalizing.'
+      : calc.unassigned.length ? `${calc.unassigned.length} ${calc.unassigned.length === 1 ? 'item still needs' : 'items still need'} a basket.`
+      : unconfirmed ? `${unconfirmed} ${unconfirmed === 1 ? 'item' : 'items'} will be confirmed when you finalize.` : 'All items confirmed.';
+    const people = BASKETS.filter((basket) => basket.role !== 'house');
+    const payer = people.find((basket) => basket.id === receipt.paidBy);
 
-    container.innerHTML = DOMPurify.sanitize(`
-      <div class="workspace-card ${isProcessing ? 'is-processing' : ''}">
-        <header class="workspace-head">
-          <div class="workspace-heading">
-            <span class="section-icon">${icon('receipt')}</span>
-            <div>
-              <h3>Current receipt</h3>
-              <p>Drag items into a basket, then tick each one off.</p>
-            </div>
-          </div>
-          <div class="workspace-head-actions">
-            <span class="status-pill ${status}">${statusLabel(receipt)}</span>
-            <label class="receipt-switcher">
-              <span class="sr-only">Switch current receipt</span>
-              <select id="workspace-receipt-select" aria-label="Switch current receipt">${receiptOptions}</select>
-            </label>
-            <button class="icon-button subtle" data-action="open-receipt-photo" aria-label="Open receipt photo" style="background:#f4f7f2;color:#60736b">${icon('image')}</button>
-            <button class="icon-button workspace-close" data-action="close-receipt" aria-label="Save and close current receipt" title="Save and close">${icon('x')}</button>
-          </div>
-        </header>
-        <div class="workspace-main">
-          <section class="receipt-preview-panel">
-            <button class="receipt-thumbnail" data-action="open-receipt-photo" aria-label="View receipt photo">
-              <img src="${escapeHtml(receiptImage(receipt))}" alt="Receipt from ${escapeHtml(receipt.merchant || 'receipt')}">
-              <span>${icon('image')}</span>
-            </button>
-            <div class="receipt-summary">
-              <p class="store-label">Receipt</p>
-              <h4>${escapeHtml(receipt.merchant || 'New receipt')}</h4>
-              <span class="receipt-date">${formatDateShort(receipt.date || localISO())} · ${calc.itemCount} items</span>
-              <div class="receipt-total"><strong>${formatCurrency(calc.receiptTotal)}</strong><span>total</span></div>
-              <p class="receipt-sub-meta">${formatCurrency(calc.itemSubtotal)} items <strong>+ ${formatCurrency(calc.extras)}</strong> tax/fees</p>
-              ${receipt.reconciliation ? `<div class="receipt-reconciliation ${receiptNeedsAction(receipt) ? 'needs-action' : 'is-balanced'}">
-                ${icon(receiptNeedsAction(receipt) ? 'info' : 'check')}
-                <span><strong>${receiptNeedsAction(receipt) ? 'Action needed' : 'Arithmetic checked'}</strong>${escapeHtml(receipt.reconciliation.message || '')}</span>
-                ${receipt.totalInferred ? `<button class="button button-outline reconciliation-confirm" data-action="confirm-inferred-total">Use ${formatCurrency(calc.itemSubtotal)} total</button>` : ''}
-              </div>` : ''}
-            </div>
-          </section>
-          <section class="receipt-stats-panel">
-            <div class="pool-header">
-              <div>
-                <h4>Unassigned items <span>${unassigned.length}</span></h4>
-                <p>Drop each item into one of the household baskets.</p>
-              </div>
-              <button class="button button-outline" data-action="add-item">${icon('plus')} Add item</button>
-            </div>
-            <div class="item-pool ${unassigned.length ? '' : 'is-empty'}" data-drop-basket="">
-              ${unassigned.length ? unassigned.map((item) => unassignedItemHTML(item)).join('') : `
-                <div class="empty-pool">All items are sorted. Review each basket below.</div>
-              `}
-            </div>
-          </section>
+    container.innerHTML = DOMPurify.sanitize(`<div class="workspace-card calm-receipt-detail ${processing ? 'is-processing' : ''}">
+      <button class="text-button receipt-back" data-action="close-receipt">${icon('chevron-left')} Receipts</button>
+      <header class="calm-detail-heading">
+        <div><h2 id="active-receipt-heading" tabindex="-1">${escapeHtml(receipt.merchant || 'Receipt')}</h2>
+          <p>${formatDateShort(receipt.date)} · <span class="status-pill ${receiptStatus(receipt)}">${statusLabel(receipt)}</span></p></div>
+        <strong class="detail-amount">${formatCurrency(calc.receiptTotal)}</strong>
+      </header>
+      <div class="receipt-detail-tools">
+        <label><span>Paid by</span><select id="receipt-payer">${basketOptions(people, payer?.id, 'Not recorded')}</select></label>
+        <div class="receipt-photo-tools"><button class="button button-outline" data-action="open-receipt-photo">${icon('image')} View receipt</button>
+        ${canRescanReceipt(receipt) && !state.ocr ? '<button class="text-button" data-action="rescan-receipt">Re-scan photo</button>' : ''}</div>
+      </div>
+      <div class="receipt-detail-tools">
+        <button class="button button-outline" data-action="add-item">${icon('plus')} Add item</button>
+        <label><span>Assign all items</span><select id="receipt-bulk-assign">${basketOptions(BASKETS, '', 'Choose basket')}</select></label>
+      </div>
+      <div class="receipt-item-table">${receipt.items.length
+        ? receipt.items.map(workspaceItemHTML).join('') : '<p class="calm-empty">No line items yet.</p>'}</div>
+      ${calc.extras ? `<p class="receipt-sub-meta">${formatCurrency(calc.itemSubtotal)} items · ${formatCurrency(calc.extras)} tax and fees</p>` : ''}
+      ${(receipt.reconciliation || arithmeticReview) ? `<div class="receipt-reconciliation ${arithmeticReview ? 'needs-action' : 'is-balanced'}">
+        ${icon(arithmeticReview ? 'info' : 'check')}<span>${escapeHtml(receipt.reconciliation?.message || 'Item prices exceed the receipt total.')}</span>
+        ${receipt.totalInferred ? `<button class="button button-outline reconciliation-confirm" data-action="confirm-inferred-total">Use ${formatCurrency(calc.itemSubtotal)} total</button>` : ''}
+      </div>` : ''}
+      ${renderReceiptSplitControls(receipt, people, calc)}
+      <footer class="workspace-actions">
+        <p><strong>${calc.confirmedCount} of ${calc.itemCount} confirmed</strong><small>${hint}</small></p>
+        <div class="workspace-action-buttons">
+          <button class="button button-outline" data-action="close-receipt">Save split</button>
+          ${!finalized && !calc.unassigned.length && !receiptNeedsAction(receipt) && unconfirmed ? '<button class="button button-outline" data-action="confirm-all-items">Confirm all</button>' : ''}
+          ${finalized
+            ? '<button class="button button-outline" data-action="reopen-receipt">Reopen split</button>'
+            : `<button class="button button-primary ${receiptIsReady(receipt) ? '' : 'button-not-ready'}" data-action="finalize-receipt" title="${escapeHtml(hint)}">Finalize split</button>`}
         </div>
-        <footer class="workspace-actions">
-          <div class="confirm-progress">
-            <span class="progress-ring" style="--progress:${progress * 3.6}deg"></span>
-            <div>
-              <strong>${calc.confirmedCount} of ${calc.itemCount} confirmed</strong>
-              <span>${finalizeHint}</span>
-            </div>
-          </div>
-          <div class="workspace-action-buttons">
-            <button class="button button-outline" data-action="close-receipt">${icon('x')} Save &amp; close</button>
-            ${!finalized && !unassigned.length && !actionCount && unconfirmed ? `<button class="button button-outline" data-action="confirm-all-items">${icon('check')} Confirm all</button>` : ''}
-            ${finalized
-              ? `<button class="button button-outline" data-action="reopen-receipt">${icon('receipt')} Reopen split</button>`
-              : `<button class="button button-primary ${ready ? '' : 'button-not-ready'}" data-action="finalize-receipt" title="${escapeHtml(ready ? 'Finalize and accept the current assignments' : finalizeHint)}">${icon('check')} Finalize split</button>`}
-          </div>
-        </footer>
-        ${isProcessing ? ocrOverlayHTML() : ''}
-      </div>`, PURIFY_CONFIG);
+      </footer>
+      ${processing ? ocrOverlayHTML() : ''}
+    </div>`, PURIFY_CONFIG);
   }
 
-  function unassignedItemHTML(item) {
-    const recognitionLabel = item.recognitionMethod === 'household'
-      ? `household match ${Math.round((Number(item.matchScore) || 1) * 100)}%`
-      : item.recognitionMethod === 'starter'
-        ? `starter match ${Math.round((Number(item.matchScore) || 1) * 100)}%`
-        : item.recognitionMethod === 'barcode'
-          ? 'barcode verified'
-          : item.recognitionMethod === 'arithmetic'
-            ? 'price inferred from subtotal'
-            : `scanned ${Number(item.confidence) || 90}%`;
-    const photoLabel = itemHasVerifiedPhoto(item) ? 'exact photo' : 'photo pending';
-    const meta = item.source === 'ocr' || item.needsAction || item.recognitionMethod
-      ? `${escapeHtml(categoryLabel(item.category))} · ${escapeHtml(recognitionLabel)} · ${photoLabel}`
-      : item.source === 'manual'
-        ? `${escapeHtml(categoryLabel(item.category))} · added by you · ${photoLabel}`
-        : `${escapeHtml(categoryLabel(item.category))} · ${photoLabel}`;
-    return `
-      <article class="item-card ${item.needsAction ? 'needs-action' : ''}" draggable="true" data-drag-item="${escapeHtml(item.id)}" data-item-id="${escapeHtml(item.id)}">
-        <button class="item-thumb" data-action="open-item" data-item-id="${escapeHtml(item.id)}" aria-label="Edit ${escapeHtml(item.name)}">
-          <img src="${escapeHtml(safeImageSrc(item.image, productImage(item.name)))}" alt="">
-        </button>
-        <div class="item-copy">
-          <button class="item-name" data-action="open-item" data-item-id="${escapeHtml(item.id)}">${escapeHtml(item.name)}</button>
-          <div class="item-meta"><span>${meta}</span></div>
-          ${item.needsAction ? `<button class="item-action-chip" data-action="open-item" data-item-id="${escapeHtml(item.id)}" title="${escapeHtml(item.reviewReason || 'Confirm this item')}">${icon('info')} Confirm name &amp; price</button>` : ''}
-        </div>
-        <span class="item-price">${formatCurrency(item.price)}</span>
-        <div class="quick-assign">
-          <span>Move to</span>
-          ${BASKETS.map((basket) => `<button class="assign-dot" data-action="assign-item" data-item-id="${escapeHtml(item.id)}" data-basket="${escapeHtml(basket.id)}" style="--member-color:${safeCssColor(basket.color)};--member-soft:${safeCssColor(basket.soft, '#e4f3ed')}" title="Move to ${escapeHtml(basket.label)}" aria-label="Move ${escapeHtml(item.name)} to ${escapeHtml(basket.label)}">${escapeHtml(basket.initial)}</button>`).join('')}
-        </div>
-      </article>`;
+  function basketOptions(baskets, selected, emptyLabel) {
+    return `<option value="">${escapeHtml(emptyLabel)}</option>` + baskets.map((basket) =>
+      `<option value="${escapeHtml(basket.id)}" ${basket.id === selected ? 'selected' : ''}>${escapeHtml(basket.name)}</option>`).join('');
+  }
+
+  function workspaceItemHTML(item) {
+    const review = item.needsAction ? item.reviewReason || 'Confirm name and price' : '';
+    const catalog = suggestedRetailProduct(getReceipt(), item);
+    return `<article class="receipt-item-row ${review ? 'needs-action' : ''}" draggable="true" data-drag-item="${escapeHtml(item.id)}">
+      <button class="item-thumb" data-action="open-item" data-item-id="${escapeHtml(item.id)}" aria-label="Edit ${escapeHtml(item.name)}"><img src="${escapeHtml(itemPhotoSource(item))}" alt=""></button>
+      <div class="item-copy"><button class="item-name" data-action="open-item" data-item-id="${escapeHtml(item.id)}">${escapeHtml(item.name)}</button>
+        ${catalog ? '<small class="item-meta">Store photo suggestion</small>' : ''}
+        ${item.qty !== 1 ? `<small class="item-meta">Qty ${item.qty}</small>` : ''}
+        ${review ? `<button class="item-action-chip" data-action="open-item" data-item-id="${escapeHtml(item.id)}" title="${escapeHtml(review)}">Review item</button>` : ''}</div>
+      <strong class="calm-amount">${formatCurrency(item.price)}</strong>
+      <select data-assign-item="${escapeHtml(item.id)}" aria-label="Assign ${escapeHtml(item.name)}">${basketOptions(BASKETS, item.assignedTo, 'Unassigned')}</select>
+      <button class="confirm-btn ${item.confirmed ? 'is-confirmed' : ''}" data-action="toggle-confirm" data-item-id="${escapeHtml(item.id)}" aria-pressed="${Boolean(item.confirmed)}" aria-label="${item.confirmed ? 'Unconfirm' : 'Confirm'} ${escapeHtml(item.name)}">${icon('check')}</button>
+    </article>`;
   }
 
   function basketItemHTML(item, basket) {
     return `
       <article class="basket-item ${item.confirmed ? 'is-confirmed' : ''} ${item.needsAction ? 'needs-action' : ''}" draggable="true" data-drag-item="${escapeHtml(item.id)}" data-item-id="${escapeHtml(item.id)}">
         <button class="item-thumb" data-action="open-item" data-item-id="${escapeHtml(item.id)}" aria-label="Edit ${escapeHtml(item.name)}">
-          <img src="${escapeHtml(safeImageSrc(item.image, productImage(item.name)))}" alt="">
+          <img src="${escapeHtml(itemPhotoSource(item))}" alt="">
         </button>
         <div class="item-copy">
           <button class="item-name" data-action="open-item" data-item-id="${escapeHtml(item.id)}">${escapeHtml(item.name)}</button>
@@ -2039,6 +2053,7 @@
         BASKETS.forEach((member) => { totals[member.id] += calc.baskets[member.id]?.total || 0; });
       });
       recurring.forEach((occurrence) => {
+        if (!recurringOccurrencePaid(occurrence.charge, occurrence.date)) return;
         if (totals[occurrence.charge.basketId] !== undefined) totals[occurrence.charge.basketId] += Number(occurrence.charge.amount || 0);
       });
       series.forEach((entry) => entry.values.push(roundMoney(totals[entry.member.id] || 0)));
@@ -2261,11 +2276,14 @@
   function openReceipt(id) {
     if (!getReceipt(id)) return;
     state.activeReceiptId = id;
+    state.calendarMonth = monthStartISO(getReceipt(id).date);
     state.view = 'dashboard';
-    persistState();
+    persistState({ remote: false });
     renderAll();
     requestAnimationFrame(() => {
-      $('#receipt-workspace')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const heading = $('#active-receipt-heading');
+      heading?.focus({ preventScroll: true });
+      if (window.matchMedia('(max-width: 720px)').matches) $('#receipt-workspace')?.scrollIntoView({ block: 'start' });
     });
   }
 
@@ -2273,31 +2291,99 @@
     if (!state.activeReceiptId) return;
     const receipt = getReceipt();
     state.activeReceiptId = null;
+    persistState({ remote: false });
+    renderAll();
+    const row = $$('#dashboard-receipt-list [data-receipt-id]').find((element) => element.dataset.receiptId === receipt?.id);
+    (row || $('#recent-heading'))?.focus();
+    toast('Split saved.', 'success');
+  }
+
+  function assignmentState(item) {
+    return {
+      id: item.id,
+      assignedTo: item.assignedTo || '',
+      confirmed: Boolean(item.confirmed),
+      needsAction: Boolean(item.needsAction),
+      reviewReason: item.reviewReason || '',
+    };
+  }
+
+  function assignmentUnchanged(operation) {
+    const receipt = getReceipt(operation.receiptId);
+    if (!receipt || receipt.status !== operation.afterStatus) return false;
+    return operation.after.every((snapshot) => {
+      const item = receipt.items.find((entry) => entry.id === snapshot.id);
+      return item && JSON.stringify(assignmentState(item)) === JSON.stringify(snapshot);
+    });
+  }
+
+  function assignmentReviewState(receipt) {
+    return JSON.stringify([receipt.total, receipt.subtotal, receipt.tax, receipt.totalInferred, receipt.reconciliation,
+      receipt.items.map(assignmentState)]);
+  }
+
+  function assignReceiptItems(receipt, itemIds, basketId) {
+    if (!receipt || state.ocr?.receiptId === receipt.id || (basketId && !BASKETS.some((basket) => basket.id === basketId))) return;
+    const selected = new Set(itemIds);
+    if (!selected.size || !itemIds.every((id) => receipt.items.some((item) => item.id === id))) return;
+    const changed = receipt.items.filter((item) => selected.has(item.id) && ((item.assignedTo || '') !== basketId || (!basketId && item.confirmed)));
+    if (!changed.length) return;
+
+    const before = changed.map(assignmentState);
+    const beforeStatus = receipt.status;
+    for (const item of changed) {
+      item.assignedTo = basketId;
+      if (!basketId) item.confirmed = false;
+    }
+    receipt.status = 'review';
+    lastAssignment = {
+      receiptId: receipt.id, before, beforeStatus, after: changed.map(assignmentState),
+      afterStatus: receipt.status, reviewState: assignmentReviewState(receipt)
+    };
+    state.activeReceiptId = receipt.id;
+    state.calendarMonth = monthStartISO(receipt.date);
     persistState();
     renderAll();
-    toast(`${receipt?.merchant || 'Receipt'} saved. Choose another receipt whenever you are ready.`, 'success');
+    const count = changed.length;
+    $('#assignment-announcement').textContent = `${count} ${count === 1 ? 'item' : 'items'} moved to ${basketId ? basketLabel(basketId) : 'Unassigned'}. Undo is available.`;
   }
 
   function assignItem(itemId, basketId) {
-    const receipt = getReceipt();
-    const item = receipt?.items.find((entry) => entry.id === itemId);
-    if (!item || !BASKETS.some((basket) => basket.id === basketId)) return;
-    item.assignedTo = basketId;
-    if (receipt.status === 'complete') receipt.status = 'review';
-    persistState();
-    renderAll();
+    assignReceiptItems(getReceipt(), [itemId], basketId);
   }
 
   function unassignItem(itemId) {
-    const receipt = getReceipt();
-    const item = receipt?.items.find((entry) => entry.id === itemId);
-    if (!item) return;
-    item.assignedTo = '';
-    item.confirmed = false;
-    if (receipt.status === 'complete') receipt.status = 'review';
+    assignItem(itemId, '');
+  }
+
+  function assignWholeReceipt(receipt, basketId) {
+    if (!receipt || !basketId) return;
+    assignReceiptItems(receipt, receipt.items.map((item) => item.id), basketId);
+  }
+
+  function undoAssignment() {
+    const operation = lastAssignment;
+    lastAssignment = null;
+    if (!operation || !assignmentUnchanged(operation)) {
+      renderAll();
+      toast('The assignment changed on this receipt. Nothing was undone.', 'error');
+      return;
+    }
+    const receipt = getReceipt(operation.receiptId);
+    const restoreStatus = assignmentReviewState(receipt) === operation.reviewState;
+    for (const snapshot of operation.before) {
+      const item = receipt.items.find((entry) => entry.id === snapshot.id);
+      item.assignedTo = snapshot.assignedTo;
+      item.confirmed = snapshot.confirmed;
+    }
+    if (restoreStatus) receipt.status = operation.beforeStatus;
+    state.activeReceiptId = receipt.id;
+    state.calendarMonth = monthStartISO(receipt.date);
     persistState();
     renderAll();
-    toast('Item moved back to Unassigned.', 'success');
+    $('#assignment-announcement').textContent = 'Assignment undone.';
+    $('#assignment-tray h2')?.focus();
+    toast('Assignment undone.', 'success');
   }
 
   function toggleConfirm(itemId) {
@@ -2347,7 +2433,7 @@
       return;
     }
     if (calc.unassigned.length) {
-      toast(`${calc.unassigned.length} item${calc.unassigned.length === 1 ? '' : 's'} still need a basket before this receipt can be finalized.`, 'error');
+      toast(`${calc.unassigned.length} ${calc.unassigned.length === 1 ? 'item still needs' : 'items still need'} a basket before this receipt can be finalized.`, 'error');
       return;
     }
     if (receiptNeedsAction(receipt)) {
@@ -2487,6 +2573,7 @@
   }
 
   function openPeopleEditor() {
+    closeMobileMenu();
     peopleDraft = BASKETS.map((member) => ({ ...member }));
     $('#household-invite-email').value = '';
     clearHouseholdInvite();
@@ -2886,10 +2973,29 @@
     $('#item-barcode-input').value = itemDraft.barcode || '';
     $('#barcode-lookup-status').textContent = itemDraft.barcode ? 'Barcode saved with this product.' : '';
     $('#item-basket-input').value = itemDraft.assignedTo || '';
-    $('#item-photo-preview').src = safeImageSrc(itemDraft.image, productImage(itemDraft.name));
+    const suggestion = suggestedRetailProduct(receipt, itemDraft);
+    $('#item-catalog-suggestion').hidden = !suggestion;
+    $('#item-photo-preview').src = itemPhotoSource(itemDraft, receipt);
+    if (suggestion) {
+      $('#item-catalog-name').textContent = suggestion.name;
+      $('#item-catalog-link').href = suggestion.listing;
+    }
     const modal = $('#item-modal');
     if (!modal.open) modal.showModal();
     window.setTimeout(() => $('#item-name-input').focus(), 30);
+  }
+
+  function confirmRetailProduct() {
+    const candidate = suggestedRetailProduct(getReceipt(editingReceiptId), itemDraft);
+    if (!candidate) return;
+    itemDraft.name = candidate.name;
+    itemDraft.category = candidate.category;
+    itemDraft.barcode = candidate.barcode;
+    itemDraft.image = `/api/products/${candidate.barcode}/image`;
+    $('#item-name-input').value = itemDraft.name;
+    $('#item-barcode-input').value = itemDraft.barcode;
+    $('#item-catalog-suggestion').hidden = true;
+    $('#barcode-lookup-status').textContent = 'Store product selected. Save the item to keep it.';
   }
 
   function saveItemEditor() {
@@ -3039,7 +3145,7 @@
     if (selectedMonth !== String(state.calendarMonth).slice(0, 7)) {
       state.calendarMonth = monthStartISO(iso);
     }
-    persistState();
+    persistState({ remote: false });
     renderCalendar();
   }
 
@@ -3048,8 +3154,8 @@
     const next = new Date(date.getFullYear(), date.getMonth() + direction, 1, 12);
     state.calendarMonth = localISO(next);
     state.selectedDate = localISO(next);
-    persistState();
-    renderCalendar();
+    persistState({ remote: false });
+    renderAll();
   }
 
   function nextDayOfMonth(day) {
@@ -3281,7 +3387,7 @@
 
   async function prepareReceiptFile(file) {
     let displayImage;
-    if (file.type === 'application/pdf') {
+    if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) {
       if (!window.pdfjsLib) throw new Error('PDF reading is unavailable right now. Upload a screenshot instead.');
       window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDF_WORKER;
       const bytes = new Uint8Array(await file.arrayBuffer());
@@ -3311,17 +3417,28 @@
 
   async function handleReceiptFile(file) {
     if (!file) return;
+    if (state.ocr || preparingReceipt) {
+      toast('Wait for the current receipt to finish scanning.', 'error');
+      return;
+    }
+    if (!/^(image\/|application\/pdf$)/i.test(file.type) && !/\.(?:gif|heic|heif|jpe?g|pdf|png|webp)$/i.test(file.name)) {
+      toast('Choose a receipt image or PDF.', 'error');
+      return;
+    }
     if (file.size > 15 * 1024 * 1024) {
       toast('That file is larger than 15 MB. Try a smaller photo.', 'error');
       return;
     }
     let preparedImage;
+    preparingReceipt = true;
     try {
       preparedImage = await prepareReceiptFile(file);
     } catch (error) {
       console.error('Receipt preparation failed', error?.name || '', error?.message || '', error?.stack || '');
       toast(error.message || 'That file could not be opened. Try a JPG or PNG.', 'error');
       return;
+    } finally {
+      preparingReceipt = false;
     }
 
     const receiptId = uid('receipt');
@@ -3916,6 +4033,20 @@
     toast(`Receipt total confirmed at ${formatCurrency(receipt.total)}.`, 'success');
   }
 
+  function canRescanReceipt(receipt) {
+    return Boolean(receipt?.imageUrl && receipt.status === 'review' && receipt.items.every((item) =>
+      !item.assignedTo && !item.confirmed && ['ocr', 'arithmetic'].includes(item.source)
+      && !['user-confirmed', 'barcode'].includes(item.recognitionMethod)));
+  }
+
+  async function rescanReceipt() {
+    const receipt = getReceipt();
+    if (state.ocr || !canRescanReceipt(receipt)) return;
+    state.ocr = { receiptId: receipt.id, progress: 0.03, status: 'Preparing the saved photo…', retry: true };
+    renderAll();
+    await runReceiptOcr(receipt, await autoCropReceipt(receipt.imageUrl));
+  }
+
   async function applyParsedReceipt(receipt, parsed, sourceLabel = 'receipt photo') {
     const enriched = ReceiptIntelligence.enrichReceipt(parsed, {
       rawText: parsed.rawText || '',
@@ -3923,6 +4054,20 @@
       createId: () => uid('item'),
       imageForName: productImage
     });
+    if (state.ocr?.retry && (!canRescanReceipt(receipt) || getReceipt(receipt.id) !== receipt
+      || !enriched.items.length || enriched.reconciliation?.status !== 'balanced')) {
+      state.ocr = null;
+      renderAll();
+      toast('The saved photo still needs a manual review. Its existing items were kept.', 'error');
+      return;
+    }
+    for (const item of enriched.items) {
+      const product = suggestedRetailProduct(enriched, item);
+      if (!product) continue;
+      item.name = product.name;
+      item.needsAction = true;
+      item.reviewReason = 'Check the store photo to confirm this product and its price.';
+    }
     const barcodeItems = enriched.items
       .filter((item) => /^\d{8,14}$/.test(String(item.barcode || '')))
       .slice(0, 4);
@@ -3934,6 +4079,11 @@
         item.needsAction = true;
         item.reviewReason = 'A barcode was detected, but the product catalog could not verify it. Confirm the name and price.';
       }
+    }
+    if (state.ocr?.retry && (!canRescanReceipt(receipt) || getReceipt(receipt.id) !== receipt)) {
+      state.ocr = null;
+      renderAll();
+      return;
     }
     const itemSubtotal = enriched.items.reduce((sum, item) => sum + item.price, 0);
     receipt.merchant = enriched.merchant || 'Scanned receipt';
@@ -4193,53 +4343,79 @@
   }
 
   function closeMobileMenu() {
-    $('#sidebar')?.classList.remove('is-open');
-    $('#mobile-scrim')?.classList.remove('is-visible');
+    $('#account-menu')?.removeAttribute('open');
   }
 
   function handleDragStart(event) {
-    const draggable = event.target.closest('[data-drag-item]');
-    if (!draggable) return;
+    const draggable = event.target.closest('[data-drag-item], [data-drag-receipt]');
+    if (!draggable || draggable.draggable === false || !event.dataTransfer) return;
+    const receipt = getReceipt(draggable.dataset.dragReceipt || state.activeReceiptId);
+    if (!receipt?.items.length || state.ocr?.receiptId === receipt.id) {
+      event.preventDefault();
+      return;
+    }
+    activeDrag = { receiptId: receipt.id, itemId: draggable.dataset.dragItem || '' };
     event.dataTransfer.effectAllowed = 'move';
-    event.dataTransfer.setData('text/plain', draggable.dataset.dragItem);
+    event.dataTransfer.setData('application/x-bill-basket-assignment', JSON.stringify(activeDrag));
     draggable.classList.add('is-dragging');
+    appMain.classList.add('assignment-drag-active');
   }
 
-  function handleDragEnd(event) {
-    const draggable = event.target.closest('[data-drag-item]');
-    if (draggable) draggable.classList.remove('is-dragging');
-    $$('.is-drop-target').forEach((element) => element.classList.remove('is-drop-target'));
+  function handleDragEnd() {
+    activeDrag = null;
+    $$('.is-dragging, .is-drop-target, .is-dragover').forEach((node) => node.classList.remove('is-dragging', 'is-drop-target', 'is-dragover'));
+    appMain.classList.remove('assignment-drag-active');
+  }
+
+  function assignmentDropTarget(event) {
+    const target = event.target.closest('[data-drop-basket]');
+    if (!target || !activeDrag || !event.dataTransfer.types.includes('application/x-bill-basket-assignment')) return null;
+    const basketId = target.dataset.dropBasket;
+    if (!basketId && !activeDrag.itemId) return null;
+    if (basketId && !BASKETS.some((basket) => basket.id === basketId)) return null;
+    return target;
   }
 
   function handleDragOver(event) {
-    const dropzone = event.target.closest('[data-drop-basket]');
-    if (!dropzone) return;
+    const fileTarget = event.target.closest('#workspace-file-drop');
+    if (fileTarget && event.dataTransfer.types.includes('Files')) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+      fileTarget.classList.add('is-dragover');
+      return;
+    }
+    const target = assignmentDropTarget(event);
+    $$('.is-drop-target').forEach((node) => node.classList.toggle('is-drop-target', node === target));
+    if (!target) {
+      if (event.dataTransfer.types.includes('Files')) event.preventDefault();
+      return;
+    }
     event.preventDefault();
     event.dataTransfer.dropEffect = 'move';
-    $$('.is-drop-target').forEach((element) => {
-      if (element !== dropzone) element.classList.remove('is-drop-target');
-    });
-    dropzone.classList.add('is-drop-target');
+    target.classList.add('is-drop-target');
   }
 
   function handleDragLeave(event) {
-    const dropzone = event.target.closest('[data-drop-basket]');
-    if (!dropzone || dropzone.contains(event.relatedTarget)) return;
-    dropzone.classList.remove('is-drop-target');
+    const target = event.target.closest('[data-drop-basket], #workspace-file-drop');
+    if (target && !target.contains(event.relatedTarget)) target.classList.remove('is-drop-target', 'is-dragover');
   }
 
   function handleDrop(event) {
-    const dropzone = event.target.closest('[data-drop-basket]');
-    if (!dropzone) return;
-    event.preventDefault();
-    const itemId = event.dataTransfer.getData('text/plain');
-    const basketId = dropzone.dataset.dropBasket;
-    if (basketId) {
-      assignItem(itemId, basketId);
-    } else {
-      unassignItem(itemId);
+    if (event.target.closest('#workspace-file-drop') && event.dataTransfer.files.length) {
+      event.preventDefault();
+      handleDragEnd();
+      handleReceiptFile(event.dataTransfer.files[0]);
+      return;
     }
-    $$('.is-drop-target').forEach((element) => element.classList.remove('is-drop-target'));
+    if (event.dataTransfer.types.includes('Files')) event.preventDefault();
+    const target = assignmentDropTarget(event);
+    const operation = activeDrag;
+    handleDragEnd();
+    if (!target || event.dataTransfer.getData('application/x-bill-basket-assignment') !== JSON.stringify(operation)) return;
+    event.preventDefault();
+    const receipt = getReceipt(operation.receiptId);
+    if (operation.itemId) assignReceiptItems(receipt, [operation.itemId], target.dataset.dropBasket);
+    else assignWholeReceipt(receipt, target.dataset.dropBasket);
   }
 
   function handleAction(action, target) {
@@ -4341,11 +4517,24 @@
       case 'view-receipts':
         setView('receipts');
         break;
+      case 'rescan-receipt':
+        rescanReceipt();
+        break;
       case 'open-receipt-photo':
         openReceiptPhoto();
         break;
       case 'close-photo':
         closeReceiptPhoto();
+        break;
+      case 'assign-receipt':
+        assignWholeReceipt(getReceipt(), target.dataset.basket);
+        break;
+      case 'undo-assignment':
+        undoAssignment();
+        break;
+      case 'open-planned-day':
+        chooseDay(target.dataset.date);
+        setView('calendar');
         break;
       case 'assign-item':
         assignItem(target.dataset.itemId, target.dataset.basket);
@@ -4379,6 +4568,9 @@
         break;
       case 'delete-item':
         deleteEditingItem();
+        break;
+      case 'confirm-retail-product':
+        confirmRetailProduct();
         break;
       case 'lookup-barcode':
         lookupBarcodeProduct();
@@ -4421,7 +4613,11 @@
     });
 
     document.addEventListener('keydown', (event) => {
-      const card = event.target.closest('[data-action="open-receipt"]');
+      if (event.key === 'Escape') {
+        if (activeDrag) handleDragEnd();
+        else closeMobileMenu();
+      }
+      const card = event.target.closest?.('article[data-action="open-receipt"]');
       if (card && event.target === card && (event.key === 'Enter' || event.key === ' ')) {
         event.preventDefault();
         openReceipt(card.dataset.receiptId);
@@ -4498,17 +4694,35 @@
       renderReceiptLibrary($('#receipt-search').value, event.target.value);
     });
 
+    $('#dashboard-receipt-search').addEventListener('input', () => renderRecentReceipts());
+
+    appMain.addEventListener('submit', (event) => {
+      if (event.target.id !== 'house-split-form') return;
+      event.preventDefault();
+      const receipt = getReceipt();
+      if (!receipt) return;
+      const selected = new Set(new FormData(event.target).getAll('house-member'));
+      receipt.houseSplitMembers = BASKETS.filter((basket) => basket.role !== 'house' && selected.has(basket.id)).map((basket) => basket.id);
+      persistState();
+      renderAll();
+      $('.receipt-settlement summary')?.focus();
+      toast(receipt.houseSplitMembers.length ? 'House split saved.' : 'House split cleared.', 'success');
+    });
+
     appMain.addEventListener('change', (event) => {
-      if (event.target.id === 'workspace-receipt-select') {
-        openReceipt(event.target.value);
+      const control = event.target;
+      if (control.dataset.assignItem) {
+        assignItem(control.dataset.assignItem, control.value);
+        $$('[data-assign-item]').find((entry) => entry.dataset.assignItem === control.dataset.assignItem)?.focus();
+      } else if (control.id === 'receipt-bulk-assign') {
+        assignWholeReceipt(getReceipt(), control.value);
+        $('#receipt-bulk-assign')?.focus();
+      } else if (control.id === 'receipt-payer') {
+        updateReceiptPayer(control.value);
+        $('#receipt-payer')?.focus();
       }
     });
 
-    $('#menu-button').addEventListener('click', () => {
-      $('#sidebar').classList.add('is-open');
-      $('#mobile-scrim').classList.add('is-visible');
-    });
-    $('#mobile-scrim').addEventListener('click', closeMobileMenu);
 
     $('#upload-modal').addEventListener('click', (event) => {
       if (event.target === event.currentTarget) closeUploadModal();

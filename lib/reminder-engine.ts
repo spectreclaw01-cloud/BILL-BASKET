@@ -1,7 +1,8 @@
+import { allocateReceipt } from "../public/receipt-allocation.mjs";
+
 export const HOUSEHOLD_TIME_ZONE = "America/Los_Angeles";
 
 type HouseholdMember = { id?: unknown; name?: unknown; email?: unknown; role?: unknown };
-type ReceiptItem = { price?: unknown; assignedTo?: unknown };
 type Receipt = {
   status?: unknown;
   merchant?: unknown;
@@ -137,21 +138,9 @@ function shortDate(iso: string): string {
   }).format(parseUtcDate(valid));
 }
 
-function items(receipt: Receipt): ReceiptItem[] {
-  return Array.isArray(receipt.items) ? receipt.items as ReceiptItem[] : [];
-}
-
 function receiptShare(receipt: Receipt, personId: string): number {
-  const receiptItems = items(receipt);
-  const itemSubtotal = roundMoney(receiptItems.reduce((sum, item) => sum + Math.max(0, Number(item.price) || 0), 0));
-  const assignedSubtotal = roundMoney(receiptItems
-    .filter((item) => String(item.assignedTo || "") === personId)
-    .reduce((sum, item) => sum + Math.max(0, Number(item.price) || 0), 0));
-  if (!assignedSubtotal) return 0;
-  const total = Math.max(itemSubtotal, Number(receipt.total) || itemSubtotal);
-  const extras = Math.max(0, roundMoney(total - itemSubtotal));
-  const extrasShare = itemSubtotal ? roundMoney(extras * (assignedSubtotal / itemSubtotal)) : 0;
-  return roundMoney(assignedSubtotal + extrasShare);
+  const group = allocateReceipt(receipt).groups.get(personId);
+  return group ? (group.itemCents + group.extraCents) / 100 : 0;
 }
 
 export function pendingBalanceFor(

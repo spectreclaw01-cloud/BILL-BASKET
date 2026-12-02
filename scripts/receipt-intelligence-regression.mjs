@@ -374,3 +374,31 @@ assert.equal(disputedReceipt.reconciliation.needsAction, true);
 assert.equal(intelligence.retainItemsWithUncertainTotal(scanWithConflictingTotal, [
   scanWithConflictingTotal, { ...scanWithConflictingTotal, total: 13.77 },
 ]), scanWithConflictingTotal, 'Allow a two-cent rounding difference');
+
+const { allocateReceipt, settleReceipt } = await import('../public/receipt-allocation.mjs');
+const members = ['member-one', 'member-two'];
+const line = (price, assignedTo) => ({ price, assignedTo });
+const oddCent = allocateReceipt({
+  total: 30.02,
+  items: [line(10, 'house'), line(10, 'member-one'), line(10, '')],
+}, ['house', ...members]);
+assert.equal([...oddCent.groups.values()].reduce((sum, part) => sum + part.itemCents + part.extraCents, 0), 3002);
+assert.equal(oddCent.groups.get('').extraCents, 1);
+assert.equal(oddCent.groups.get('house').extraCents, 1);
+assert.equal(oddCent.groups.get('member-one').extraCents, 0);
+const dated = { items: [line(10, 'house')], total: 10.01 };
+assert.deepEqual(settleReceipt(dated, members), { reason: 'payer' });
+assert.deepEqual(settleReceipt({ ...dated, paidBy: 'member-one' }, members), { reason: 'house' });
+const split = settleReceipt({ ...dated, paidBy: 'member-one', houseSplitMembers: ['member-two', 'member-one'] }, members);
+assert.deepEqual([...split.amounts], [['member-one', 501], ['member-two', 500]]);
+const purchases = [
+  { total: 108, paidBy: 'member-one', items: [line(84, 'house'), line(12, 'member-one'), line(12, 'member-two')] },
+  { total: 48, paidBy: 'member-two', items: [line(36, 'house'), line(12, 'member-two')] },
+].map((receipt) => settleReceipt({ ...receipt, houseSplitMembers: members }, members));
+assert.equal(purchases[0].receiptCents - purchases.reduce((sum, result) => sum + result.amounts.get('member-one'), 0), 3600);
+assert.equal(purchases[1].receiptCents - purchases.reduce((sum, result) => sum + result.amounts.get('member-two'), 0), -3600);
+const { retailerProductByBarcode, retailerProductForItem } = await import('../public/retailer-products.mjs');
+assert.equal(retailerProductForItem('sprouts', 'Super Basic Oatmilk').name, 'Oatly Super Basic Oatmilk');
+assert.equal(retailerProductForItem('sprouts', 'Super'), undefined);
+assert.equal(retailerProductForItem('whole-foods', 'Super Basic Oatmilk'), undefined);
+assert.equal(retailerProductByBarcode('190646631529').name, 'Oatly Super Basic Oatmilk');
