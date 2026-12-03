@@ -138,6 +138,7 @@
   let reminderOccurrenceDate = null;
   let reminderScheduleId = null;
   let reminderMode = 'nudge';
+  let monthlyReminderMarkup = '';
   let peopleDraft = null;
   let submittingInvite = false;
   const peopleInvites = new Map();
@@ -1317,33 +1318,19 @@
     if (!container) return;
     const configured = emailSenderConfigured();
     const settingsLabel = gmailRuntime.loading ? 'Checking Gmail…' : configured ? 'Gmail sender' : 'Connect Gmail';
-    const settingsButton = `<button class="button button-outline" data-action="open-email-settings">${icon('mail')} ${settingsLabel}</button>`;
+    const label = $('#monthly-gmail-label', container);
+    if (label.textContent !== settingsLabel) label.textContent = settingsLabel;
     const schedules = (state.reminderSchedules || []).filter((schedule) => BASKETS.some((member) => member.id === schedule.personId));
+    container.classList.toggle('is-empty', !schedules.length);
+    $('#monthly-reminder-summary', container).hidden = !schedules.length;
     if (!schedules.length) {
-      container.className = 'monthly-reminders-card is-empty';
-      container.innerHTML = DOMPurify.sanitize(`
-        <div class="monthly-reminder-head">
-          <div><span class="section-kicker">Auto reminders</span><h2>Monthly nudge queue</h2></div>
-          <div class="monthly-reminder-head-actions">
-            ${settingsButton}
-            <button class="button button-outline" data-action="refresh-monthly-reminders">${icon('repeat')} Refresh pending</button>
-          </div>
-        </div>
-        <div class="monthly-reminders-empty">${icon('mail')}<div><strong>No monthly reminders yet</strong><p>Open any person’s Nudge email and turn on <b>Repeat every month</b>. ${configured ? 'Gmail will deliver it in the background.' : 'Connect Gmail once to enable automatic delivery.'}</p></div></div>`, PURIFY_CONFIG);
+      renderMonthlyReminderDetails(`<div class="monthly-reminders-empty">${icon('mail')}<div><strong>No monthly reminders yet</strong><p>Open any person’s Nudge email and turn on <b>Repeat every month</b>. ${configured ? 'Gmail will deliver it in the background.' : 'Connect Gmail once to enable automatic delivery.'}</p></div></div>`);
       return;
     }
 
     const currentMonth = monthStartISO();
     const todayDay = parseLocalDate(localISO()).getDate();
-    container.className = 'monthly-reminders-card';
-    container.innerHTML = DOMPurify.sanitize(`
-      <div class="monthly-reminder-head">
-        <div><span class="section-kicker">Auto reminders</span><h2>Monthly nudge queue</h2><p>Pending balances refresh automatically from receipts and recurring bills.</p></div>
-        <div class="monthly-reminder-head-actions">
-          ${settingsButton}
-          <button class="button button-outline" data-action="refresh-monthly-reminders">${icon('repeat')} Refresh pending</button>
-        </div>
-      </div>
+    renderMonthlyReminderDetails(`
       <div class="monthly-reminder-list">
         ${schedules.map((schedule) => {
           const member = BASKETS.find((entry) => entry.id === schedule.personId);
@@ -1367,7 +1354,13 @@
           </article>`;
         }).join('')}
       </div>
-      <p class="monthly-reminder-footnote">${configured ? `Automatic Gmail delivery runs in the background—even when Bill Basket is closed.${gmailRuntime.lastError ? ` Last delivery issue: ${escapeHtml(gmailRuntime.lastError)}` : ''}` : gmailRuntime.configured ? 'Connect Gmail once to send reminders directly and automatically.' : 'Google OAuth administrator setup is still required before Gmail can connect.'}</p>`, PURIFY_CONFIG);
+      <p class="monthly-reminder-footnote">${configured ? `Automatic Gmail delivery runs in the background—even when Bill Basket is closed.${gmailRuntime.lastError ? ` Last delivery issue: ${escapeHtml(gmailRuntime.lastError)}` : ''}` : gmailRuntime.configured ? 'Connect Gmail once to send reminders directly and automatically.' : 'Google OAuth administrator setup is still required before Gmail can connect.'}</p>`);
+  }
+
+  function renderMonthlyReminderDetails(markup) {
+    if (markup === monthlyReminderMarkup) return;
+    $('#monthly-reminder-details').innerHTML = DOMPurify.sanitize(markup, PURIFY_CONFIG);
+    monthlyReminderMarkup = markup;
   }
 
   function toast(message, type = 'success') {

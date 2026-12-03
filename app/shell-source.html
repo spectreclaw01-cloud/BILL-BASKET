@@ -185,7 +185,16 @@
             </section>
             <aside class="day-panel" id="day-panel"></aside>
           </div>
-          <section class="monthly-reminders-card" id="monthly-reminders-section" aria-label="Monthly email reminders"></section>
+          <section class="monthly-reminders-card" id="monthly-reminders-section" aria-label="Monthly email reminders">
+            <div class="monthly-reminder-head">
+              <div><span class="section-kicker">Auto reminders</span><h2>Monthly nudge queue</h2><p id="monthly-reminder-summary" hidden>Pending balances refresh automatically from receipts and recurring bills.</p></div>
+              <div class="monthly-reminder-head-actions">
+                <button class="button button-outline" type="button" data-action="open-email-settings"><svg aria-hidden="true"><use href="#i-mail"></use></svg><span id="monthly-gmail-label">Checking Gmail…</span></button>
+                <button class="button button-outline" type="button" data-action="refresh-monthly-reminders"><svg aria-hidden="true"><use href="#i-repeat"></use></svg> Refresh pending</button>
+              </div>
+            </div>
+            <div id="monthly-reminder-details"></div>
+          </section>
           <section class="insight-card expense-insight">
             <header class="insight-head">
               <div>
