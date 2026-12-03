@@ -14,6 +14,8 @@ import {
 export const dynamic = "force-dynamic";
 
 const MAX_STATE_BYTES = 1_500_000;
+const RECEIPT_ID_PATTERN = /^[A-Za-z0-9_-]{1,80}$/u;
+const RECEIPT_IMAGE_KEY_PATTERN = /^image-[A-Za-z0-9-]{8,100}$/u;
 const JSON_HEADERS = {
   "Cache-Control": "no-store, max-age=0",
   "Content-Type": "application/json; charset=utf-8",
@@ -414,8 +416,17 @@ export async function PATCH(request: Request) {
 export async function DELETE(request: Request) {
   const user = await currentUser();
   if (!user) return json({ error: "Sign in required." }, 401);
-  if (user.role !== "owner") return json({ error: "Only the household owner can clear the workspace." }, 403);
   if (!sameOrigin(request)) return json({ error: "Invalid request origin." }, 403);
+  const query = new URL(request.url).searchParams;
+  if (query.size) {
+    const receiptId = query.get("receiptId") || "";
+    const revision = Number(query.get("revision"));
+    if (query.size !== 2 || !RECEIPT_ID_PATTERN.test(receiptId) || !Number.isSafeInteger(revision) || revision < 1) {
+      return json({ error: "Choose a valid receipt from the synced workspace." }, 400);
+    }
+    return deleteReceipt(user, receiptId, revision);
+  }
+  if (user.role !== "owner") return json({ error: "Only the household owner can clear the workspace." }, 403);
   const current = await readCanonicalHousehold(user);
 
   const mediaBucket = bucket();
@@ -453,4 +464,33 @@ export async function DELETE(request: Request) {
     state: resetState,
     user: publicUser(user, current.binding, current.bindings),
   });
+}
+
+async function deleteReceipt(user: User, receiptId: string, revision: number) {
+  const current = await readCanonicalHousehold(user);
+  const responseUser = publicUser(user, current.binding, current.bindings);
+  const receipt = current.state.receipts.find((entry) => entry.id === receiptId);
+  if (!receipt) {
+    return json({ ok: true, revision: current.revision, state: current.state, user: responseUser });
+  }
+  if (revision !== current.revision) return json(conflictPayload(current, user), 409);
+
+  const receipts = current.state.receipts.filter((entry) => entry.id !== receiptId);
+  const state = { ...current.state, receipts };
+  const updatedAt = new Date().toISOString();
+  const result = await database().prepare(
+    "UPDATE households SET state_json = ?, revision = revision + 1, updated_at = ?, updated_by = ? WHERE id = ? AND revision = ?"
+  ).bind(JSON.stringify(state), updatedAt, user.id, user.householdId, revision).run();
+  if (!result.meta.changes) return json(conflictPayload(await readCanonicalHousehold(user), user), 409);
+
+  let photoRemoved = true;
+  const imageKey = typeof receipt.imageKey === "string" ? receipt.imageKey : "";
+  if (RECEIPT_IMAGE_KEY_PATTERN.test(imageKey) && !receipts.some((entry) => entry.imageKey === imageKey)) {
+    try {
+      await bucket().delete(`household/${user.householdId}/media/${imageKey}`);
+    } catch {
+      photoRemoved = false;
+    }
+  }
+  return json({ ok: true, revision: revision + 1, state, user: responseUser, photoRemoved });
 }

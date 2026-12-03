@@ -269,6 +269,42 @@ try {
   assert.equal((await request(outside, '/api/gmail/status')).status, 401);
   assert.equal((await request(b, '/api/sync', {method:'DELETE'})).status, 403);
 
+  const deleteFixture = await getState(b);
+  deleteFixture.state.receipts.push({
+    id: 'receipt-qa-delete',
+    merchant: 'Duplicate receipt',
+    total: 8,
+    imageKey: 'image-qa-delete-2026',
+    items: [],
+  });
+  const savedDeleteFixture = await json(b, '/api/sync', 'PUT', {
+    baseRevision: deleteFixture.revision,
+    state: deleteFixture.state,
+  });
+  assert.equal(savedDeleteFixture.status, 200);
+  const { revision: deleteRevision } = await savedDeleteFixture.json();
+  const deletePath = '/api/sync?receiptId=receipt-qa-delete&revision=' + deleteRevision;
+  const imageToDelete = '/api/media/image-qa-delete-2026';
+  assert.equal((await request(b, imageToDelete, {
+    method: 'PUT', headers: { 'Content-Type': 'image/png' }, body: photo,
+  })).status, 204);
+  assert.equal((await request(null, deletePath, { method: 'DELETE' })).status, 401);
+  assert.equal((await request(host, '/api/sync?receiptId=', { method: 'DELETE' })).status, 400);
+  assert.equal((await request(newMember, deletePath, { method: 'DELETE' })).status, 200);
+  assert.equal((await request(b, imageToDelete)).status, 200);
+  const outdatedDelete = await request(b, deletePath.replace(/revision=[0-9]+$/, 'revision=1'), { method: 'DELETE' });
+  assert.equal(outdatedDelete.status, 409);
+  assert.equal((await outdatedDelete.json()).conflict, true);
+  const removed = await request(b, deletePath, { method: 'DELETE' });
+  assert.equal(removed.status, 200);
+  const removal = await removed.json();
+  assert.equal(removal.photoRemoved, true);
+  assert.deepEqual(removal.state.receipts.map(({ id }) => id), ['receipt-qa-001']);
+  assert.deepEqual((await getState(secondPhone)).state.receipts, removal.state.receipts);
+  assert.equal((await request(host, imageToDelete)).status, 404);
+  assert.equal((await request(host, photoPath)).status, 200);
+  assert.equal((await (await request(b, deletePath, { method: 'DELETE' })).json()).revision, removal.revision);
+
   console.log('PASS: production Worker, Google sign-in, self-serve household creation, separate households and photos, emailed and manual invites, receipt/basket/payment sync, and sign-out.');
 } finally {
   await mf.dispose();

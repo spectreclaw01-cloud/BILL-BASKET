@@ -53,7 +53,8 @@
     pollTimer: null,
     user: null,
     identityPrompted: false,
-    claimingIdentity: false
+    claimingIdentity: false,
+    deletingReceipt: false
   };
   const gmailRuntime = { loading: true, configured: false, connected: false, senderEmail: '', connectedAt: '', lastError: '' };
   const THEME_KEY = 'billBasketTheme.v1';
@@ -66,6 +67,7 @@
   let suppressDragClickUntil = 0;
   let preparingReceipt = false;
   let lastAssignment = null;
+  let receiptToDelete = null;
   const DEFAULT_MEMBERS = [
     { id: 'house', name: 'House', email: '', initial: 'H', color: '#2e8067', soft: '#e4f3ed', role: 'house' },
     { id: 'person-a', name: 'Person 1', email: '', initial: 'A', color: '#7468b8', soft: '#eeeafd', role: 'member' },
@@ -595,6 +597,7 @@
   }
 
   function applySharedState(shared) {
+    const previousReceipts = state.receipts;
     const source = shared || {};
     state.recurringCharges = Array.isArray(source.recurringCharges) ? source.recurringCharges.map(normalizeRecurringCharge) : [];
     state.reminderSchedules = Array.isArray(source.reminderSchedules) ? source.reminderSchedules.map(normalizeReminderSchedule) : [];
@@ -602,6 +605,12 @@
     state.members = normalizeMembers(source.members);
     state.contactEmails = source.contactEmails && typeof source.contactEmails === 'object' ? source.contactEmails : {};
     state.receipts = (Array.isArray(source.receipts) ? source.receipts : []).map(normalizeReceipt);
+    if (state.activeReceiptId && !getReceipt()) state.activeReceiptId = null;
+    if (lastAssignment && !getReceipt(lastAssignment.receiptId)) lastAssignment = null;
+    const retainedImages = new Set(state.receipts.map((receipt) => receipt.imageKey));
+    for (const { imageKey } of previousReceipts) {
+      if (imageKey && !retainedImages.has(imageKey)) removeCachedReceiptImage(imageKey);
+    }
     BASKETS = state.members.map((member, index) => ({ ...member, label: member.name, description: index === 0 || member.role === 'house' ? 'Shared home items' : `${member.name}’s items` }));
     persistState({ remote: false });
   }
@@ -707,9 +716,10 @@
   }
 
   async function pullSharedState(force = false) {
-    if (!syncRuntime.ready || syncRuntime.saving || (!force && (syncRuntime.dirty || document.hidden || state.ocr || activeDrag))) return;
+    if (!syncRuntime.ready || syncRuntime.saving || syncRuntime.deletingReceipt || (!force && (syncRuntime.dirty || document.hidden || state.ocr || activeDrag))) return;
     try {
       const payload = await requestSharedState(syncRuntime.revision);
+      if (syncRuntime.deletingReceipt || Number(payload.revision) < syncRuntime.revision) return;
       setSignedInUser(payload.user);
       if (payload.unchanged) return;
       syncRuntime.revision = Number(payload.revision) || syncRuntime.revision;
@@ -723,7 +733,7 @@
   }
 
   async function pushSharedState() {
-    if (!syncRuntime.ready || syncRuntime.saving) return;
+    if (!syncRuntime.ready || syncRuntime.saving || syncRuntime.deletingReceipt) return;
     clearTimeout(syncRuntime.saveTimer);
     syncRuntime.saving = true;
     syncRuntime.dirty = false;
@@ -782,7 +792,7 @@
         applySharedState(payload.state);
         renderAll();
         hydrateReceiptImages();
-      } else if (householdApp.dataset.householdApp === 'owner' && hasSharedData(localShared)) {
+      } else if (syncRuntime.revision === 1 && householdApp.dataset.householdApp === 'owner' && hasSharedData(localShared)) {
         syncRuntime.ready = true;
         await pushSharedState();
       } else {
@@ -900,6 +910,15 @@
     }
   }
 
+  async function removeCachedReceiptImage(key) {
+    try {
+      const db = await openMediaDb();
+      db.transaction(MEDIA_STORE, 'readwrite').objectStore(MEDIA_STORE).delete(key);
+    } catch (error) {
+      console.warn('Could not clear the cached receipt photo', error);
+    }
+  }
+
   async function loadReceiptImage(key) {
     try {
       const db = await openMediaDb();
@@ -929,9 +948,12 @@
         let image = await loadReceiptImage(receipt.imageKey);
         if (!image) {
           image = await downloadReceiptImage(receipt.imageKey);
-          if (image) await saveReceiptImage(receipt.imageKey, image);
+          if (image && state.receipts.some((entry) => entry.imageKey === receipt.imageKey)) {
+            await saveReceiptImage(receipt.imageKey, image);
+            if (!state.receipts.some((entry) => entry.imageKey === receipt.imageKey)) removeCachedReceiptImage(receipt.imageKey);
+          }
         }
-        if (image) {
+        if (image && getReceipt(receipt.id) === receipt) {
           receipt.imageUrl = image;
           changed = true;
         }
@@ -1237,16 +1259,15 @@
     window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
   }
 
-  async function flushSharedStateForEmail() {
+  async function flushSharedChanges(force = false) {
     if (!syncRuntime.ready || !navigator.onLine) throw new Error('Connect to the internet and let the household finish syncing first.');
     const deadline = Date.now() + 8000;
     while (syncRuntime.saving && Date.now() < deadline) {
       await new Promise((resolve) => window.setTimeout(resolve, 100));
     }
-    if (syncRuntime.saving) throw new Error('The household is still syncing. Try Send again in a moment.');
-    syncRuntime.dirty = true;
-    await pushSharedState();
-    if (syncRuntime.dirty) throw new Error('The household email could not be synced. Try again when the connection is stable.');
+    if (syncRuntime.saving) throw new Error('The household is still syncing. Try again in a moment.');
+    if (force || syncRuntime.dirty) await pushSharedState();
+    if (syncRuntime.dirty) throw new Error('Household changes couldn’t sync. Try again when the connection is stable.');
   }
 
   function syncReminderScheduleControls(personId) {
@@ -1473,13 +1494,16 @@
           const current = receipt.id === state.activeReceiptId;
           const store = ReceiptIntelligence.identifyStore(receipt.merchant);
           const payer = BASKETS.find((basket) => basket.id === receipt.paidBy && basket.role !== 'house');
-          return `<button type="button" class="calm-receipt-row ${current ? 'is-selected' : ''}"
+          return `<div class="recent-receipt-entry"><button type="button" class="calm-receipt-row ${current ? 'is-selected' : ''}"
             data-action="open-receipt" data-receipt-id="${escapeHtml(receipt.id)}" ${receipt.items.length ? `data-drag-receipt="${escapeHtml(receipt.id)}"` : ''} ${current ? 'aria-current="true"' : ''}>
             <span class="calm-row-icon ${receipt.items.length ? 'receipt-drag-handle' : ''}" ${receipt.items.length ? 'data-drag-handle title="Drag this receipt to a basket"' : ''}>${icon(store ? 'basket' : 'receipt')}${receipt.items.length ? `<span class="drag-grip">${icon('grip')}</span>` : ''}</span>
             <span class="calm-row-copy"><strong>${escapeHtml(receipt.merchant || 'Receipt')}</strong>
               <small>${formatDateShort(receipt.date)} · ${payer ? `Paid by ${escapeHtml(payer.name)} · ` : ''}${statusLabel(receipt)}</small></span>
             <strong class="calm-amount">${formatCurrency(calculateReceipt(receipt).receiptTotal)}</strong>
-          </button>`;
+          </button>
+          <button class="icon-button receipt-delete-button" type="button" data-action="open-delete-receipt" data-receipt-id="${escapeHtml(receipt.id)}"
+            aria-label="Delete receipt from ${escapeHtml(receipt.merchant || 'store')}" title="Delete receipt">${icon('trash')}</button>
+          </div>`;
         }).join('')
       : `<p class="calm-empty">${query ? 'No receipts match your search.' : 'No receipts this month.'}</p>`, PURIFY_CONFIG);
   }
@@ -1755,6 +1779,7 @@
       <footer class="workspace-actions">
         <p><strong>${calc.confirmedCount} of ${calc.itemCount} confirmed</strong><small>${hint}</small></p>
         <div class="workspace-action-buttons">
+          <button class="button button-danger" data-action="open-delete-receipt" data-receipt-id="${escapeHtml(receipt.id)}">${icon('trash')} Delete receipt</button>
           <button class="button button-outline" data-action="close-receipt">Save split</button>
           ${!finalized && !calc.unassigned.length && !receiptNeedsAction(receipt) && unconfirmed ? '<button class="button button-outline" data-action="confirm-all-items">Confirm all</button>' : ''}
           ${finalized
@@ -2297,6 +2322,64 @@
     const row = $$('#dashboard-receipt-list [data-receipt-id]').find((element) => element.dataset.receiptId === receipt?.id);
     (row || $('#recent-heading'))?.focus();
     toast('Split saved.', 'success');
+  }
+
+  function openDeleteReceipt(receiptId) {
+    const receipt = getReceipt(receiptId);
+    if (!receipt) return;
+    if (state.ocr || preparingReceipt) {
+      toast('Wait for the receipt scan to finish before deleting a receipt.', 'error');
+      return;
+    }
+    receiptToDelete = receipt.id;
+    $('#delete-receipt-description').textContent = `${receipt.merchant || 'Receipt'} · ${formatDateShort(receipt.date)} · ${formatCurrency(calculateReceipt(receipt).receiptTotal)}`;
+    $('#delete-receipt-error').hidden = true;
+    $('#delete-receipt-modal').showModal();
+  }
+
+  async function confirmDeleteReceipt(event) {
+    event.preventDefault();
+    if (event.submitter?.value === 'cancel') {
+      $('#delete-receipt-modal').close();
+      return;
+    }
+    const receiptId = receiptToDelete;
+    const modal = $('#delete-receipt-modal');
+    const errorText = $('#delete-receipt-error');
+    const controls = [...event.currentTarget.querySelectorAll('button')];
+    if (!receiptId || controls.some((control) => control.disabled)) return;
+    controls.forEach((control) => { control.disabled = true; });
+    errorText.hidden = true;
+    try {
+      await flushSharedChanges();
+      syncRuntime.deletingReceipt = true;
+      const query = new URLSearchParams({ receiptId, revision: String(syncRuntime.revision) });
+      const response = await fetch(`${SYNC_ENDPOINT}?${query}`, {
+        method: 'DELETE', credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' }
+      });
+      const payload = await response.json();
+      if (response.ok || (response.status === 409 && payload.conflict)) {
+        syncRuntime.revision = Number(payload.revision) || syncRuntime.revision;
+        setSignedInUser(payload.user);
+        applySharedState(payload.state);
+        renderAll();
+        hydrateReceiptImages();
+      }
+      if (!response.ok) {
+        throw new Error(payload.conflict
+          ? 'The household changed while this was open. Review the receipt and try again.'
+          : payload.error || 'Couldn’t delete the receipt. Try again.');
+      }
+      modal.close();
+      $('#recent-heading')?.focus();
+      toast(payload.photoRemoved === false ? 'Receipt deleted. Its saved photo couldn’t be removed.' : 'Receipt deleted.', payload.photoRemoved === false ? 'error' : 'success');
+    } catch (error) {
+      errorText.textContent = error.message || 'Couldn’t delete the receipt. Try again.';
+      errorText.hidden = false;
+    } finally {
+      syncRuntime.deletingReceipt = false;
+      controls.forEach((control) => { control.disabled = false; });
+    }
   }
 
   function assignmentState(item) {
@@ -2878,7 +2961,7 @@
       return;
     }
     try {
-      await flushSharedStateForEmail();
+      await flushSharedChanges(true);
       await sendEmailThroughProvider(email, basketLabel(person), subject, message);
       const savedSchedule = schedule ? reminderScheduleFor(person) : null;
       if (savedSchedule) {
@@ -4562,6 +4645,9 @@
       case 'open-receipt':
         openReceipt(target.dataset.receiptId);
         break;
+      case 'open-delete-receipt':
+        openDeleteReceipt(target.dataset.receiptId);
+        break;
       case 'close-receipt':
         closeCurrentReceipt();
         break;
@@ -4785,6 +4871,11 @@
       }
     });
 
+
+    $('#delete-receipt-form').addEventListener('submit', confirmDeleteReceipt);
+    $('#delete-receipt-modal').addEventListener('cancel', (event) => {
+      if ($('#delete-receipt-form button[type="submit"]').disabled) event.preventDefault();
+    });
 
     $('#upload-modal').addEventListener('click', (event) => {
       if (event.target === event.currentTarget) closeUploadModal();

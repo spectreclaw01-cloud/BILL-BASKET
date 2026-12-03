@@ -556,6 +556,21 @@
     </form>
   </dialog>
 
+  <dialog class="modal" id="delete-receipt-modal" aria-labelledby="delete-receipt-title" aria-describedby="delete-receipt-description">
+    <form class="modal-shell" id="delete-receipt-form" method="dialog">
+      <header class="modal-header"><h2 id="delete-receipt-title">Delete this receipt?</h2></header>
+      <div class="delete-receipt-copy">
+        <p id="delete-receipt-description"></p>
+        <p>This removes the receipt, its split, and its saved photo from the shared household. This can’t be undone.</p>
+        <p id="delete-receipt-error" role="alert" hidden></p>
+      </div>
+      <footer class="modal-footer">
+        <button class="button button-outline" type="submit" value="cancel" autofocus>Cancel</button>
+        <button class="button button-danger" type="submit" value="delete">Delete receipt</button>
+      </footer>
+    </form>
+  </dialog>
+
   <dialog class="modal photo-modal" id="photo-modal">
     <div class="photo-modal-shell">
       <button class="icon-button photo-close" data-action="close-photo" aria-label="Close receipt photo"><svg><use href="#i-x"></use></svg></button>
