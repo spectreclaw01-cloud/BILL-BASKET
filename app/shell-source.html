@@ -260,28 +260,28 @@
     </main>
   </div>
 
-  <dialog class="modal upload-modal" id="upload-modal">
+  <dialog class="modal upload-modal" id="upload-modal" aria-labelledby="upload-dialog-title">
     <form method="dialog" class="modal-shell">
       <header class="modal-header">
         <div>
           <span class="section-kicker">Scan a bill</span>
-          <h2>Bring in a receipt</h2>
+          <h2 id="upload-dialog-title">Bring in a receipt</h2>
         </div>
         <button class="icon-button modal-close" value="cancel" aria-label="Close"><svg><use href="#i-x"></use></svg></button>
       </header>
       <div class="modal-body">
-        <label class="dropzone" id="dropzone" for="receipt-input">
-          <input id="receipt-input" type="file" accept="image/*,application/pdf" hidden>
+        <input id="receipt-input" type="file" accept="image/*,application/pdf" hidden>
+        <div class="dropzone" id="dropzone" data-action="choose-receipt-file">
           <span class="dropzone-icon"><svg><use href="#i-upload"></use></svg></span>
           <strong>Drop a receipt photo here</strong>
           <p>JPG, PNG, WEBP, HEIC, or a clear screenshot · up to 15 MB</p>
-          <span class="button button-primary">Choose a photo</span>
-        </label>
+          <button class="button button-primary" type="button">Choose a photo or PDF</button>
+        </div>
         <div class="upload-alternatives">
-          <label class="alternative-button" for="camera-input">
-            <input id="camera-input" type="file" accept="image/*" capture="environment" hidden>
+          <input id="camera-input" type="file" accept="image/*" capture="environment" hidden>
+          <button class="alternative-button" type="button" data-action="use-receipt-camera">
             <svg><use href="#i-camera"></use></svg> Use camera
-          </label>
+          </button>
         </div>
         <div class="privacy-note"><svg><use href="#i-lock"></use></svg><p><strong>Private household sync.</strong> OCR runs on this device. Receipt originals are stored only in your invite-only household workspace.</p></div>
       </div>
@@ -490,10 +490,10 @@
     </form>
   </dialog>
 
-  <dialog class="modal item-modal" id="item-modal">
+  <dialog class="modal item-modal" id="item-modal" aria-labelledby="item-dialog-title">
     <form method="dialog" class="modal-shell item-modal-shell" id="item-form">
       <header class="modal-header">
-        <div><span class="section-kicker">Item details</span><h2>Edit this purchase</h2></div>
+        <div><span class="section-kicker">Item details</span><h2 id="item-dialog-title">Edit this purchase</h2></div>
         <button class="icon-button modal-close" value="cancel" aria-label="Close"><svg><use href="#i-x"></use></svg></button>
       </header>
       <div class="item-editor">
@@ -531,7 +531,7 @@
         </div>
       </div>
       <footer class="modal-footer">
-        <button class="button button-danger" type="button" data-action="delete-item"><svg><use href="#i-trash"></use></svg> Delete item</button>
+        <button class="button button-danger" type="button" data-action="delete-item" hidden><svg><use href="#i-trash"></use></svg> Delete item</button>
         <div class="footer-actions">
           <button class="button button-ghost" value="cancel">Cancel</button>
           <button class="button button-primary" type="button" data-action="save-item">Save changes</button>
