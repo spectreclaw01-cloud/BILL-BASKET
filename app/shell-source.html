@@ -289,10 +289,10 @@
   </dialog>
 
   <dialog class="modal recurring-modal" id="recurring-modal">
-    <form method="dialog" class="modal-shell recurring-modal-shell" id="recurring-form">
+    <form method="dialog" class="modal-shell recurring-modal-shell" id="recurring-form" novalidate>
       <header class="modal-header">
         <div><span class="section-kicker">Recurring charge</span><h2 id="recurring-modal-title">Add a repeating bill</h2></div>
-        <button class="icon-button modal-close" value="cancel" aria-label="Close"><svg><use href="#i-x"></use></svg></button>
+        <button class="icon-button modal-close" type="button" data-action="close-recurring" aria-label="Close"><svg><use href="#i-x"></use></svg></button>
       </header>
       <div class="recurring-editor">
         <label>Bill name<input id="recurring-name-input" type="text" maxlength="70" placeholder="Rent, Internet, PG&E…" required></label>
@@ -338,8 +338,8 @@
       <footer class="modal-footer">
         <button class="button button-danger" type="button" data-action="delete-recurring" id="delete-recurring-button"><svg><use href="#i-trash"></use></svg> Delete bill</button>
         <div class="footer-actions">
-          <button class="button button-ghost" value="cancel">Cancel</button>
-          <button class="button button-primary" type="button" data-action="save-recurring">Save recurring bill</button>
+          <button class="button button-ghost" type="button" data-action="close-recurring">Cancel</button>
+          <button class="button button-primary" type="submit">Save recurring bill</button>
         </div>
       </footer>
     </form>
@@ -423,7 +423,7 @@
     <form method="dialog" class="modal-shell reminder-modal-shell" id="reminder-form">
       <header class="modal-header">
         <div><span class="section-kicker">Payment nudge</span><h2 id="reminder-modal-title">Send a friendly nudge</h2></div>
-        <button class="icon-button modal-close" value="cancel" aria-label="Close"><svg><use href="#i-x"></use></svg></button>
+        <button class="icon-button modal-close" type="submit" value="cancel" formnovalidate aria-label="Close"><svg><use href="#i-x"></use></svg></button>
       </header>
       <div class="modal-body reminder-body">
         <div class="reminder-recipient-row">
@@ -483,7 +483,7 @@
       <footer class="modal-footer">
         <button class="button button-outline" type="button" data-action="copy-reminder"><svg><use href="#i-receipt"></use></svg> Copy message</button>
         <div class="footer-actions">
-          <button class="button button-ghost" value="cancel">Cancel</button>
+          <button class="button button-ghost" type="submit" value="cancel" formnovalidate>Cancel</button>
           <button class="button button-primary" type="button" data-action="send-reminder"><svg><use href="#i-mail"></use></svg> Send email</button>
         </div>
       </footer>
@@ -491,10 +491,10 @@
   </dialog>
 
   <dialog class="modal item-modal" id="item-modal" aria-labelledby="item-dialog-title">
-    <form method="dialog" class="modal-shell item-modal-shell" id="item-form">
+    <form method="dialog" class="modal-shell item-modal-shell" id="item-form" novalidate>
       <header class="modal-header">
         <div><span class="section-kicker">Item details</span><h2 id="item-dialog-title">Edit this purchase</h2></div>
-        <button class="icon-button modal-close" value="cancel" aria-label="Close"><svg><use href="#i-x"></use></svg></button>
+        <button class="icon-button modal-close" type="button" data-action="close-item" aria-label="Close"><svg><use href="#i-x"></use></svg></button>
       </header>
       <div class="item-editor">
         <div class="item-photo-column">
@@ -533,8 +533,8 @@
       <footer class="modal-footer">
         <button class="button button-danger" type="button" data-action="delete-item" hidden><svg><use href="#i-trash"></use></svg> Delete item</button>
         <div class="footer-actions">
-          <button class="button button-ghost" value="cancel">Cancel</button>
-          <button class="button button-primary" type="button" data-action="save-item">Save changes</button>
+          <button class="button button-ghost" type="button" data-action="close-item">Cancel</button>
+          <button class="button button-primary" type="submit">Save changes</button>
         </div>
       </footer>
     </form>
