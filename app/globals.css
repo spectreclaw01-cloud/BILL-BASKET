@@ -4136,7 +4136,7 @@ svg {
 .person-edit-row {
   display: grid;
   grid-template-columns: 42px minmax(0, 1fr) auto;
-  align-items: center;
+  align-items: start;
   gap: 11px;
   padding: 11px;
   background: var(--surface-subtle);
@@ -4152,7 +4152,7 @@ svg {
 
 .person-edit-fields {
   display: grid;
-  grid-template-columns: 1fr 1.25fr;
+  min-width: 0;
   gap: 9px;
 }
 
@@ -4203,23 +4203,11 @@ svg {
   line-height: 1.35;
 }
 
-.person-claim {
-  flex: 0 0 auto;
-  min-height: 29px;
-  padding: 5px 8px;
-  font-size: 0.64rem;
-}
-
 .sign-out-mobile { display: none; }
 
 @media (max-width: 820px) {
   .sign-out-desktop { display: none; }
   .sign-out-mobile { display: block; }
-}
-
-#household-invite-copy:not([hidden]) {
-  display: grid;
-  gap: 8px;
 }
 
 .household-join {
@@ -4239,8 +4227,7 @@ svg {
   overflow-wrap: anywhere;
 }
 
-.household-join-card form,
-#household-invite-settings:not([hidden]) {
+.household-join-card form {
   display: grid;
   gap: .75rem;
 }
@@ -4251,50 +4238,38 @@ svg {
   font: inherit;
 }
 
-#household-invite-settings {
-  min-width: 0;
-  padding: .85rem;
-  border: 1px solid var(--line);
-  border-radius: .75rem;
+.person-invite-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
-#household-invite-settings legend {
-  padding-inline: .3rem;
-  font-weight: 650;
+.person-invite-actions .button,
+.person-invite-copy .button,
+.person-invite-connect {
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 0.75rem;
 }
 
-#household-invite-settings label {
+.person-invite-connect,
+.person-invite-copy .button {
+  justify-self: start;
+}
+
+.person-invite-copy:not([hidden]) {
   display: grid;
-  gap: .3rem;
+  gap: 8px;
+}
+
+.person-invite-status {
+  margin: 0;
   color: var(--ink-soft);
-  font-size: .875rem;
-}
-
-#household-invite-settings select,
-#household-invite-settings input {
-  width: 100%;
-  min-width: 0;
-  padding: .55rem .65rem;
-  border: 1px solid var(--line);
-  border-radius: .55rem;
-  background: var(--surface-tint);
-  color: var(--ink);
-  font: inherit;
-}
-
-.invite-actions {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
-  gap: .5rem;
-}
-
-#household-invite-result {
-  color: var(--ink-soft);
-  font-size: .875rem;
+  font-size: 0.75rem;
   overflow-wrap: anywhere;
 }
 
-#household-invite-result:empty {
+.person-invite-status:empty {
   display: none;
 }
 
@@ -4359,8 +4334,8 @@ svg {
     height: 37px;
   }
 
-  .person-edit-fields {
-    grid-template-columns: 1fr;
+  .person-edit-fields input {
+    font-size: 16px;
   }
 }
 
