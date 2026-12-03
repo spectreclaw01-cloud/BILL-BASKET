@@ -5715,3 +5715,17 @@ html[data-theme='dark'] body:has([data-household-app]) {
 @media (max-width: 720px) {
   .assignment-drag-dock { bottom: calc(60px + env(safe-area-inset-bottom)); }
 }
+
+.recent-receipt-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+}
+.recent-receipt-entry .calm-receipt-row { min-width: 0; }
+.receipt-delete-button { color: var(--ink-soft); }
+.receipt-delete-button:hover { color: var(--workspace-accent); }
+.delete-receipt-copy { padding: 0 24px 16px; }
+.delete-receipt-copy p { margin-block: 0 8px; }
+#delete-receipt-description { font-weight: 700; overflow-wrap: anywhere; }
+#delete-receipt-error { color: var(--workspace-accent); }
