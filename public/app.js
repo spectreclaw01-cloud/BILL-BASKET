@@ -1469,7 +1469,7 @@
     state.view = view;
     persistState({ remote: false });
     renderAll();
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: 'instant' });
     closeMobileMenu();
   }
 
@@ -3221,10 +3221,15 @@
     const name = $('#item-name-input').value.trim();
     const priceField = $('#item-price-input');
     const price = priceField.valueAsNumber;
-    const qty = Number($('#item-qty-input').value) || 1;
+    const qtyField = $('#item-qty-input');
+    const qty = qtyField.value === '' && !qtyField.validity.badInput ? 1 : qtyField.valueAsNumber;
     const barcode = $('#item-barcode-input').value.trim();
     if (!name) {
       showFieldError($('#item-name-input'), 'Give this item a name first.');
+      return;
+    }
+    if (!Number.isFinite(qty) || qty < 0.01) {
+      showFieldError(qtyField, 'Enter a quantity of 0.01 or more.');
       return;
     }
     if (!Number.isFinite(price) || price < 0) {
@@ -4770,8 +4775,8 @@
       case 'use-recurring-template':
         openRecurringEditor(null, target.dataset.template);
         break;
-      case 'save-recurring':
-        saveRecurringBill();
+      case 'close-recurring':
+        closeRecurringEditor();
         break;
       case 'delete-recurring':
         deleteRecurringBill();
@@ -4837,8 +4842,8 @@
       case 'open-item':
         openItemEditor(target.dataset.itemId);
         break;
-      case 'save-item':
-        saveItemEditor();
+      case 'close-item':
+        closeItemEditor();
         break;
       case 'delete-item':
         deleteEditingItem();
