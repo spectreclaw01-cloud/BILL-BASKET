@@ -398,37 +398,21 @@
     </form>
   </dialog>
 
-  <dialog class="modal people-modal" id="people-modal">
+  <dialog class="modal people-modal" id="people-modal" aria-labelledby="people-modal-title">
     <form method="dialog" class="modal-shell people-modal-shell" id="people-form">
       <header class="modal-header">
-        <div><span class="section-kicker">Household setup</span><h2>People &amp; baskets</h2></div>
-        <button class="icon-button modal-close" value="cancel" aria-label="Close"><svg><use href="#i-x"></use></svg></button>
+        <div><span class="section-kicker">Household setup</span><h2 id="people-modal-title">People &amp; baskets</h2></div>
+        <button class="icon-button modal-close" type="button" data-action="close-people" aria-label="Close"><svg><use href="#i-x"></use></svg></button>
       </header>
       <div class="modal-body people-body">
-        <p class="people-intro">Rename people without losing their history. When an invited person redeems their code, their verified Google email is linked to their basket.</p>
+        <p class="people-intro">Add or rename a basket. Use the person’s Google sign-in email. Sending an invite or creating a code also saves that basket.</p>
         <div class="people-editor" id="people-editor"></div>
         <button class="button button-outline people-add" type="button" data-action="add-person"><svg><use href="#i-plus"></use></svg> Add person</button>
-        <fieldset id="household-invite-settings" hidden>
-          <legend>Invite a household member</legend>
-          <label>Personal basket<select id="household-invite-basket"></select></label>
-          <label>Google sign-in email<input id="household-invite-email" type="email" maxlength="160" autocomplete="off"></label>
-          <div class="invite-actions">
-            <button class="button button-primary" type="button" data-action="email-household-invite">Send email invite</button>
-            <button class="button button-outline" type="button" data-action="create-household-invite">Create one-time code</button>
-          </div>
-          <p id="household-invite-result" role="status"></p>
-          <button id="household-invite-connect" class="button button-outline" type="button" data-action="connect-gmail" hidden>Connect Gmail</button>
-          <div id="household-invite-copy" hidden>
-            <label>Invite code<input id="household-invite-code" readonly spellcheck="false" autocomplete="off"></label>
-            <button class="button button-outline" type="button" data-action="copy-household-invite">Copy code</button>
-          </div>
-        </fieldset>
-        <div class="reminder-note"><svg><use href="#i-lock"></use></svg><span>Emails come from authenticated accounts and cannot be typed or replaced by another household member.</span></div>
       </div>
       <footer class="modal-footer">
         <span></span>
         <div class="footer-actions">
-          <button class="button button-ghost" value="cancel">Cancel</button>
+          <button class="button button-ghost" type="button" data-action="close-people">Cancel</button>
           <button class="button button-primary" type="button" data-action="save-people">Save people</button>
         </div>
       </footer>

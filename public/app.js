@@ -43,6 +43,7 @@
   const MEDIA_ENDPOINT = '/api/media';
   const GMAIL_STATUS_ENDPOINT = '/api/gmail/status';
   const GMAIL_SEND_ENDPOINT = '/api/gmail/send';
+  const INVITE_RESUME_KEY = `billBasketInviteResume${householdSuffix}`;
   const LEGACY_BASKET_IDS = Object.fromEntries([['YWx5c2U=', 'person-a'], ['c2ViYXM=', 'person-b']]);
   const syncRuntime = {
     revision: 0,
@@ -138,6 +139,8 @@
   let reminderScheduleId = null;
   let reminderMode = 'nudge';
   let peopleDraft = null;
+  let submittingInvite = false;
+  const peopleInvites = new Map();
   let deferredInstallPrompt = null;
 
   function uid(prefix = 'id') {
@@ -1257,6 +1260,7 @@
     url.searchParams.delete('gmail');
     url.searchParams.delete('gmail_detail');
     window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    return result;
   }
 
   async function flushSharedChanges(force = false) {
@@ -2555,17 +2559,21 @@
     const container = $('#people-editor');
     if (!container || !peopleDraft) return;
     const linked = linkedMemberIds();
+    const owner = householdApp.dataset.householdApp === 'owner';
     const currentMemberId = syncRuntime.user?.memberId || null;
     container.innerHTML = DOMPurify.sanitize(peopleDraft.map((member, index) => {
       const isHouse = member.id === 'house';
       const isLinked = linked.has(member.id);
       const isCurrent = currentMemberId === member.id;
-      const canClaim = householdApp.dataset.householdApp === 'owner' && !isHouse && !currentMemberId && !isLinked;
+      const canInvite = owner && !isHouse && !isLinked;
+      const canClaim = canInvite && !currentMemberId && state.members.some((saved) => saved.id === member.id);
       const accountField = isHouse
-        ? '<div class="person-account-note">No account or email — shared expenses only</div>'
+        ? '<div class="person-account-note">Shared expenses</div>'
         : isLinked
-          ? `<label>Email <span class="optional-label">${isCurrent ? 'Your verified account' : 'From sign-in'}</span><input type="email" value="${escapeHtml(member.email || '')}" readonly aria-readonly="true"></label>`
-          : `<div class="person-account-note"><span>Email is added when this person joins.</span>${canClaim ? `<button class="button button-outline person-claim" type="button" data-action="claim-member" data-member-id="${escapeHtml(member.id)}">This is me</button>` : ''}</div>`;
+          ? `<label>Email <span class="optional-label">${isCurrent ? 'Your verified account' : 'From sign-in'}</span><input type="email" value="${escapeHtml(member.email || '')}" readonly></label>`
+          : canInvite
+            ? personInviteFields(peopleInvites.get(member.id), canClaim, member.id)
+            : '<div class="person-account-note">The household owner can invite this person.</div>';
       const trailing = isHouse
         ? '<span class="person-role">Shared basket</span>'
         : isLinked
@@ -2581,98 +2589,186 @@
           ${trailing}
         </div>`;
     }).join(''), PURIFY_CONFIG);
-    const inviteSettings = $('#household-invite-settings');
-    inviteSettings.hidden = householdApp.dataset.householdApp !== 'owner';
-    const inviteBasket = $('#household-invite-basket');
-    const selection = inviteBasket.value;
-    const available = state.members.filter((member) => member.role !== 'house' && member.id !== 'house' && !linked.has(member.id));
-    inviteBasket.replaceChildren(new Option('Choose a saved basket', ''), ...available.map((member) => new Option(member.name, member.id)));
-    if (available.some((member) => member.id === selection)) inviteBasket.value = selection;
   }
 
-  let latestHouseholdInvite = null;
-
-  function clearHouseholdInvite() {
-    latestHouseholdInvite = null;
-    $('#household-invite-connect').hidden = true;
-    $('#household-invite-result').textContent = '';
-    $('#household-invite-code').value = '';
-    $('#household-invite-copy').hidden = true;
+  function personInviteFields(invite, canClaim, memberId) {
+    return `
+      <label>Invite email<input class="person-invite-email" type="email" maxlength="160" autocomplete="off"
+        autocapitalize="none" spellcheck="false" value="${escapeHtml(invite?.email || '')}" placeholder="Their Google sign-in email"></label>
+      <div class="person-invite-actions">
+        <button class="button button-primary" type="button" data-action="email-household-invite">Send email invite</button>
+        <button class="button button-outline" type="button" data-action="create-household-invite">Create one-time code</button>
+        ${canClaim ? `<button class="button button-outline" type="button" data-action="claim-member" data-member-id="${escapeHtml(memberId)}">This is me</button>` : ''}
+      </div>
+      <p class="person-invite-status" role="status">${escapeHtml(invite?.message || '')}</p>
+      <button class="button button-outline person-invite-connect" type="button" data-action="connect-invite-gmail" ${invite?.needsGmail ? '' : 'hidden'}>Connect Gmail</button>
+      <div class="person-invite-copy" ${invite?.code ? '' : 'hidden'}>
+        <label>Invite code<input readonly spellcheck="false" autocomplete="off" value="${escapeHtml(formattedInviteCode(invite?.code))}"></label>
+        <button class="button button-outline" type="button" data-action="copy-household-invite">Copy code</button>
+      </div>`;
   }
 
-  async function submitHouseholdInvite(delivery) {
-    const basket = $('#household-invite-basket');
-    const email = $('#household-invite-email');
-    const result = $('#household-invite-result');
-    const connect = $('#household-invite-connect');
-    const memberId = basket.value;
+  function formattedInviteCode(code) {
+    return code ? code.match(/.{8}/g).join('-') : '';
+  }
+
+  function updatePersonInvite(row, invite) {
+    $('.person-invite-status', row).textContent = invite.message || '';
+    $('.person-invite-connect', row).hidden = !invite.needsGmail;
+    $('.person-invite-copy', row).hidden = !invite.code;
+    $('.person-invite-copy input', row).value = formattedInviteCode(invite.code);
+  }
+
+  async function saveInvitedPerson(member) {
+    await flushSharedChanges();
+    const saved = state.members.find((entry) => entry.id === member.id);
+    if (linkedMemberIds().has(member.id)) throw new Error('This basket already has a linked account.');
+    if (saved?.name === member.name) return;
+    if (!saved && state.members.length >= 6) throw new Error('You can track up to 6 baskets, including House.');
+    if (state.members.some((entry) => entry.id !== member.id && entry.name.toLowerCase() === member.name.toLowerCase())) {
+      throw new Error('Choose a name that is different from the other saved baskets.');
+    }
+    const members = saved
+      ? state.members.map((entry) => entry.id === member.id ? { ...entry, name: member.name } : entry)
+      : [...state.members, member];
+    applyPeople(members.map(cleanPerson));
+    await flushSharedChanges();
+    if (!state.members.some((entry) => entry.id === member.id && entry.name === member.name)) {
+      throw new Error('The household changed while saving. Review the person’s name and try again.');
+    }
+  }
+
+  async function submitHouseholdInvite(delivery, button) {
+    const row = button.closest('.person-edit-row');
+    const draft = peopleDraft?.[Number(row.dataset.personIndex)];
+    if (!draft || submittingInvite) return;
+    const member = cleanPerson(draft);
+    const email = $('.person-invite-email', row);
     const recipient = email.value.trim().toLowerCase();
-    result.textContent = '';
-    connect.hidden = true;
-    if (!memberId || !recipient || !email.reportValidity()) {
-      result.textContent = 'Choose a saved basket and enter the person’s Google sign-in email.';
+    const invite = peopleInvites.get(member.id) || { email: recipient };
+    peopleInvites.set(member.id, invite);
+    const name = $('[data-person-field="name"]', row);
+    if (!member.name || !recipient || !email.checkValidity()) {
+      invite.message = !member.name ? 'Enter a name for this basket.' : 'Enter a valid Google sign-in email.';
+      updatePersonInvite(row, invite);
+      (!member.name ? name : email).focus();
       return;
     }
 
-    const controls = [basket, email, ...$$('#household-invite-settings .invite-actions button')];
+    submittingInvite = true;
+    const controls = $$('button:not(:disabled), input:not(:disabled)', $('#people-form'));
     controls.forEach((control) => { control.disabled = true; });
-    result.textContent = delivery === 'email' ? 'Sending invite…' : 'Creating invite code…';
-    const existingCode = delivery === 'email' && latestHouseholdInvite?.memberId === memberId
-      && latestHouseholdInvite?.email === recipient ? latestHouseholdInvite.code : undefined;
+    invite.needsGmail = false;
+    invite.message = delivery === 'email' ? 'Sending invite…' : 'Creating invite code…';
+    updatePersonInvite(row, invite);
 
     try {
+      await saveInvitedPerson(member);
       const response = await fetch('/api/invites', {
         method: 'POST', credentials: 'same-origin', cache: 'no-store',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ memberId, email: recipient, delivery, existingCode })
+        body: JSON.stringify({ memberId: member.id, email: recipient, delivery, existingCode: invite.code })
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok || !/^[a-f0-9]{32}$/.test(payload.code || '')) {
-        connect.hidden = !payload.needsGmail;
+        if (payload.needsGmail) {
+          await refreshGmailStatus({ silent: true });
+          invite.needsGmail = gmailRuntime.configured;
+          throw new Error(invite.needsGmail
+            ? 'Connect Gmail to send the email, or create a code to share.'
+            : 'Gmail is unavailable. Create a one-time code to share.');
+        }
         throw new Error(payload.error || 'Could not create an invite.');
       }
 
-      latestHouseholdInvite = { memberId, email: recipient, code: payload.code };
-      $('#household-invite-code').value = payload.code.match(/.{8}/g).join('-');
-      $('#household-invite-copy').hidden = false;
-      result.textContent = payload.emailSent
+      invite.code = payload.code;
+      invite.message = payload.emailSent
         ? `Invite sent to ${recipient}. They’ll get a link and a one-time code.`
         : payload.error || 'Share this code and the Bill Basket link. The code expires in 48 hours.';
     } catch (error) {
-      result.textContent = error.message || 'Could not create an invite.';
+      invite.message = error.message || 'Could not create an invite.';
     } finally {
+      updatePersonInvite(row, invite);
+      submittingInvite = false;
       controls.forEach((control) => { control.disabled = false; });
+      button.focus();
     }
   }
 
-  async function copyHouseholdInvite() {
-    const code = $('#household-invite-code');
-    if (!code.value) return;
+  async function copyHouseholdInvite(button) {
+    const row = button.closest('.person-edit-row');
+    const member = peopleDraft?.[Number(row.dataset.personIndex)];
+    const invite = peopleInvites.get(member?.id);
+    const code = $('.person-invite-copy input', row);
+    if (!invite || !code.value) return;
     try {
       await navigator.clipboard.writeText(code.value);
-      $('#household-invite-result').textContent = 'Invite code copied. It expires in 48 hours.';
+      invite.message = 'Invite code copied. It expires 48 hours after creation.';
     } catch {
       code.focus();
       code.select();
-      $('#household-invite-result').textContent = 'The code is selected. Copy it to share.';
+      invite.message = 'The code is selected. Copy it to share.';
+    }
+    updatePersonInvite(row, invite);
+  }
+
+  function connectInviteGmail(button) {
+    const row = button.closest('.person-edit-row');
+    const member = peopleDraft?.[Number(row.dataset.personIndex)];
+    const invite = peopleInvites.get(member?.id);
+    if (member && invite?.email) {
+      try {
+        sessionStorage.setItem(INVITE_RESUME_KEY, JSON.stringify({
+          memberId: member.id,
+          email: invite.email,
+          code: invite.code,
+          ownerEmail: syncRuntime.user?.email
+        }));
+      } catch {
+        // Gmail can still be connected if browser storage is disabled.
+      }
+    }
+    connectGmail();
+  }
+
+  function resumeInviteAfterGmail(result) {
+    if (!result) return;
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(INVITE_RESUME_KEY) || 'null');
+      sessionStorage.removeItem(INVITE_RESUME_KEY);
+      if (!saved || saved.ownerEmail !== syncRuntime.user?.email || linkedMemberIds().has(saved.memberId)) return;
+      if (!state.members.some((member) => member.id === saved.memberId && member.role !== 'house')) return;
+      openPeopleEditor();
+      peopleInvites.set(saved.memberId, {
+        email: saved.email,
+        code: /^[a-f0-9]{32}$/.test(saved.code || '') ? saved.code : undefined,
+        needsGmail: result !== 'connected',
+        message: result === 'connected'
+          ? 'Gmail connected. You can send the invite now.'
+          : 'You can connect Gmail again or create a one-time code.'
+      });
+      renderPeopleEditor();
+      const index = peopleDraft.findIndex((member) => member.id === saved.memberId);
+      $(`.person-edit-row[data-person-index="${index}"] [data-action="email-household-invite"]`)?.focus();
+    } catch {
+      // An unavailable or expired draft does not affect Gmail or basket settings.
     }
   }
 
   function openPeopleEditor() {
     closeMobileMenu();
-    peopleDraft = BASKETS.map((member) => ({ ...member }));
-    $('#household-invite-email').value = '';
-    clearHouseholdInvite();
-    renderPeopleEditor();
     const modal = $('#people-modal');
-    if (!modal.open) modal.showModal();
-    closeMobileMenu();
+    if (modal.open) return;
+    peopleDraft = BASKETS.map((member) => ({ ...member }));
+    peopleInvites.clear();
+    renderPeopleEditor();
+    modal.showModal();
   }
 
   function closePeopleEditor() {
+    if (submittingInvite) return;
     const modal = $('#people-modal');
     if (modal.open) modal.close();
-    peopleDraft = null;
   }
 
   function addPersonDraft() {
@@ -2700,23 +2796,27 @@
       toast(`${member.name || 'This person'} has existing expenses. Rename them or move their items first.`, 'error');
       return;
     }
+    peopleInvites.delete(member.id);
     peopleDraft.splice(index, 1);
     renderPeopleEditor();
   }
 
+  function cleanPerson(member) {
+    const name = String(member.name || '').trim();
+    const isHouse = member.id === 'house';
+    return {
+      ...member,
+      name,
+      email: String(member.email || '').trim(),
+      initial: String(name.charAt(0) || '?').slice(0, 1).toUpperCase(),
+      role: isHouse ? 'house' : 'member',
+      description: isHouse ? 'Shared home items' : `${name || 'Person'}’s items`
+    };
+  }
+
   function savePeople() {
     if (!peopleDraft) return;
-    const cleaned = peopleDraft.map((member, index) => {
-      const name = String(member.name || '').trim();
-      return {
-        ...member,
-        name,
-        email: String(member.email || '').trim(),
-        initial: String(name.charAt(0) || '?').slice(0, 1).toUpperCase(),
-        role: index === 0 ? 'house' : 'member',
-        description: index === 0 ? 'Shared home items' : `${name || 'Person'}’s items`
-      };
-    });
+    const cleaned = peopleDraft.map(cleanPerson);
     if (cleaned.some((member) => !member.name)) {
       toast('Every person needs a name.', 'error');
       return;
@@ -2726,7 +2826,13 @@
       toast('Each person needs a unique name so their totals stay clear.', 'error');
       return;
     }
-    state.members = cleaned;
+    applyPeople(cleaned);
+    closePeopleEditor();
+    toast('People and baskets saved.', 'success');
+  }
+
+  function applyPeople(members) {
+    state.members = members;
     BASKETS = state.members.map((member, index) => ({ ...member, label: member.name, description: index === 0 || member.role === 'house' ? 'Shared home items' : `${member.name}’s items` }));
     state.contactEmails = Object.fromEntries(
       state.members.filter((member) => member.role !== 'house' && member.email).map((member) => [member.id, member.email])
@@ -2735,9 +2841,7 @@
       receipt.paymentStatus = { ...defaultPaymentStatus(), ...(receipt.paymentStatus || {}) };
     });
     persistState();
-    closePeopleEditor();
     renderAll();
-    toast('People and baskets saved. Existing history stayed with the same member IDs.', 'success');
   }
 
   function reminderDraft(basketId, person = basketId, receiptId = null, mode = 'nudge') {
@@ -4576,13 +4680,19 @@
         claimMemberIdentity(target.dataset.memberId);
         break;
       case 'create-household-invite':
-        submitHouseholdInvite('code');
+        submitHouseholdInvite('code', target);
         break;
       case 'email-household-invite':
-        submitHouseholdInvite('email');
+        submitHouseholdInvite('email', target);
         break;
       case 'copy-household-invite':
-        copyHouseholdInvite();
+        copyHouseholdInvite(target);
+        break;
+      case 'connect-invite-gmail':
+        connectInviteGmail(target);
+        break;
+      case 'close-people':
+        closePeopleEditor();
         break;
       case 'save-people':
         savePeople();
@@ -4819,12 +4929,16 @@
     });
 
     $('#people-editor').addEventListener('input', (event) => {
-      const field = event.target.dataset.personField;
-      const index = Number(event.target.dataset.personIndex);
-      if (!field || !peopleDraft || !peopleDraft[index]) return;
-      peopleDraft[index][field] = event.target.value;
-      if (field === 'name') {
-        peopleDraft[index].initial = String(event.target.value.charAt(0) || '?').toUpperCase();
+      const row = event.target.closest('.person-edit-row');
+      const member = peopleDraft?.[Number(row?.dataset.personIndex)];
+      if (!member) return;
+      if (event.target.dataset.personField === 'name') {
+        member.name = event.target.value;
+        $('.basket-avatar', row).textContent = (member.name.charAt(0) || '?').toUpperCase();
+      } else if (event.target.matches('.person-invite-email')) {
+        const invite = { email: event.target.value };
+        peopleInvites.set(member.id, invite);
+        updatePersonInvite(row, invite);
       }
     });
 
@@ -4889,8 +5003,14 @@
     $('#reminder-modal').addEventListener('click', (event) => {
       if (event.target === event.currentTarget) closeReminder();
     });
-    $('#household-invite-basket').addEventListener('change', clearHouseholdInvite);
-    $('#household-invite-email').addEventListener('input', clearHouseholdInvite);
+    $('#people-modal').addEventListener('cancel', (event) => {
+      if (submittingInvite) event.preventDefault();
+    });
+    $('#people-modal').addEventListener('close', (event) => {
+      if (event.currentTarget.open) return;
+      peopleDraft = null;
+      peopleInvites.clear();
+    });
 
     $('#people-modal').addEventListener('click', (event) => {
       if (event.target === event.currentTarget) closePeopleEditor();
@@ -4914,7 +5034,7 @@
     bindEvents();
     renderAll();
     persistState({ remote: false });
-    handleGmailReturnStatus();
+    const gmailResult = handleGmailReturnStatus();
     refreshGmailStatus({ silent: true });
     hydrateReceiptImages();
     window.setInterval(() => {
@@ -4927,7 +5047,7 @@
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) pullSharedState(true);
     });
-    initializeSharedSync();
+    initializeSharedSync().then(() => resumeInviteAfterGmail(gmailResult));
     initPwa();
   }
 
