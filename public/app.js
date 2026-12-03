@@ -999,6 +999,23 @@
       || receiptActionItems(receipt).length || (receipt?.total && receiptSubtotal(receipt) > Number(receipt.total)));
   }
 
+  function splitBlockers(receipt, calc) {
+    if (!calc.itemCount) return ['Add at least one item.'];
+    const blockers = [];
+    if (calc.unassigned.length) {
+      blockers.push(`Assign ${calc.unassigned.length} more ${calc.unassigned.length === 1 ? 'item' : 'items'} to a basket.`);
+    }
+    const reviewCount = receiptActionItems(receipt).length;
+    if (reviewCount) {
+      blockers.push(`Review the name or price of ${reviewCount} highlighted ${reviewCount === 1 ? 'item' : 'items'}.`);
+    }
+    if (receipt.totalInferred || receipt.reconciliation?.needsAction
+      || (receipt.total && receiptSubtotal(receipt) > Number(receipt.total))) {
+      blockers.push(receipt.reconciliation?.message || 'Check the receipt total and item prices.');
+    }
+    return blockers;
+  }
+
   function receiptIsReady(receipt) {
     return Boolean(receipt?.items?.length)
       && receipt.items.every((item) => BASKETS.some((basket) => basket.id === item.assignedTo))
@@ -1364,6 +1381,29 @@
       element.style.transform = 'translateY(6px)';
       window.setTimeout(() => element.remove(), 220);
     }, 4200);
+  }
+
+  function clearFieldError(form) {
+    const marker = form?.querySelector('[data-field-error]');
+    if (!marker) return;
+    const field = marker.parentElement.querySelector('[aria-errormessage="dialog-field-error"]');
+    field?.removeAttribute('aria-invalid');
+    field?.removeAttribute('aria-errormessage');
+    marker.remove();
+  }
+
+  function showFieldError(field, message) {
+    clearFieldError(field.form);
+    const marker = document.createElement('span');
+    marker.id = 'dialog-field-error';
+    marker.className = 'dialog-field-error';
+    marker.dataset.fieldError = '';
+    marker.setAttribute('role', 'alert');
+    field.closest('label').appendChild(marker);
+    field.setAttribute('aria-invalid', 'true');
+    field.setAttribute('aria-errormessage', marker.id);
+    marker.textContent = message;
+    field.focus();
   }
 
   function icon(name) {
@@ -1747,11 +1787,9 @@
     const finalized = receipt.status === 'complete';
     const processing = state.ocr?.receiptId === receipt.id;
     const arithmeticReview = Boolean(receipt.totalInferred || receipt.reconciliation?.needsAction || calc.itemSubtotal > calc.receiptTotal);
-    const pending = receiptActionItems(receipt).length;
+    const blockers = finalized ? [] : splitBlockers(receipt, calc);
     const unconfirmed = calc.itemCount - calc.confirmedCount;
-    const hint = !calc.itemCount ? 'Add at least one item before finalizing.'
-      : (pending || arithmeticReview) ? 'Confirm the highlighted details before finalizing.'
-      : calc.unassigned.length ? `${calc.unassigned.length} ${calc.unassigned.length === 1 ? 'item still needs' : 'items still need'} a basket.`
+    const hint = blockers.length ? blockers.join(' ')
       : unconfirmed ? `${unconfirmed} ${unconfirmed === 1 ? 'item' : 'items'} will be confirmed when you finalize.` : 'All items confirmed.';
     const people = BASKETS.filter((basket) => basket.role !== 'house');
     const payer = people.find((basket) => basket.id === receipt.paidBy);
@@ -1781,14 +1819,14 @@
       </div>` : ''}
       ${renderReceiptSplitControls(receipt, people, calc)}
       <footer class="workspace-actions">
-        <p><strong>${calc.confirmedCount} of ${calc.itemCount} confirmed</strong><small>${hint}</small></p>
+        <p><strong>${calc.confirmedCount} of ${calc.itemCount} confirmed</strong><small id="split-readiness" tabindex="-1" ${blockers.length ? 'class="split-blockers"' : ''}>${escapeHtml(hint)}</small></p>
         <div class="workspace-action-buttons">
           <button class="button button-danger" data-action="open-delete-receipt" data-receipt-id="${escapeHtml(receipt.id)}">${icon('trash')} Delete receipt</button>
           <button class="button button-outline" data-action="close-receipt">Save split</button>
           ${!finalized && !calc.unassigned.length && !receiptNeedsAction(receipt) && unconfirmed ? '<button class="button button-outline" data-action="confirm-all-items">Confirm all</button>' : ''}
           ${finalized
             ? '<button class="button button-outline" data-action="reopen-receipt">Reopen split</button>'
-            : `<button class="button button-primary ${receiptIsReady(receipt) ? '' : 'button-not-ready'}" data-action="finalize-receipt" title="${escapeHtml(hint)}">Finalize split</button>`}
+            : `<button class="button button-primary ${receiptIsReady(receipt) ? '' : 'button-not-ready'}" data-action="finalize-receipt" aria-describedby="split-readiness">Finalize split</button>`}
         </div>
       </footer>
       ${processing ? ocrOverlayHTML() : ''}
@@ -2518,19 +2556,8 @@
     const receipt = getReceipt();
     if (!receipt) return;
     const calc = calculateReceipt(receipt);
-    if (!calc.itemCount) {
-      toast('Add at least one item before finalizing.', 'error');
-      return;
-    }
-    if (calc.unassigned.length) {
-      toast(`${calc.unassigned.length} ${calc.unassigned.length === 1 ? 'item still needs' : 'items still need'} a basket before this receipt can be finalized.`, 'error');
-      return;
-    }
-    if (receiptNeedsAction(receipt)) {
-      const actionItems = receiptActionItems(receipt).length;
-      toast(actionItems
-        ? `${actionItems} highlighted item${actionItems === 1 ? '' : 's'} still need name or price confirmation.`
-        : 'Confirm the receipt total and arithmetic before finalizing.', 'error');
+    if (splitBlockers(receipt, calc).length) {
+      $('#split-readiness')?.focus();
       return;
     }
     const autoConfirmed = Math.max(0, calc.itemCount - calc.confirmedCount);
@@ -2817,13 +2844,11 @@
   function savePeople() {
     if (!peopleDraft) return;
     const cleaned = peopleDraft.map(cleanPerson);
-    if (cleaned.some((member) => !member.name)) {
-      toast('Every person needs a name.', 'error');
-      return;
-    }
     const names = cleaned.map((member) => member.name.toLowerCase());
-    if (new Set(names).size !== names.length) {
-      toast('Each person needs a unique name so their totals stay clear.', 'error');
+    const invalid = names.findIndex((name, index) => !name || names.indexOf(name) !== index);
+    if (invalid !== -1) {
+      const nameField = $(`[data-person-field="name"][data-person-index="${invalid}"]`);
+      showFieldError(nameField, names[invalid] ? 'Choose a different name for this basket.' : 'Enter a name for this basket.');
       return;
     }
     applyPeople(cleaned);
@@ -3155,6 +3180,8 @@
           confidence: null,
           source: 'manual'
         };
+    $('#item-dialog-title').textContent = existing ? 'Edit this purchase' : 'Add an item';
+    $('[data-action="delete-item"]').hidden = !existing;
     const itemBasketSelect = $('#item-basket-input');
     itemBasketSelect.innerHTML = DOMPurify.sanitize(`<option value="">Unassigned</option>${BASKETS.map((member) => `<option value="${escapeHtml(member.id)}">${escapeHtml(member.name)}</option>`).join('')}`, PURIFY_CONFIG);
     $('#item-name-input').value = itemDraft.name || '';
@@ -3192,22 +3219,20 @@
     const receipt = getReceipt(editingReceiptId);
     if (!receipt || !itemDraft) return;
     const name = $('#item-name-input').value.trim();
-    const price = Number($('#item-price-input').value);
+    const priceField = $('#item-price-input');
+    const price = priceField.valueAsNumber;
     const qty = Number($('#item-qty-input').value) || 1;
     const barcode = $('#item-barcode-input').value.trim();
     if (!name) {
-      $('#item-name-input').focus();
-      toast('Give this item a name first.', 'error');
+      showFieldError($('#item-name-input'), 'Give this item a name first.');
       return;
     }
     if (!Number.isFinite(price) || price < 0) {
-      $('#item-price-input').focus();
-      toast('Enter a valid line price.', 'error');
+      showFieldError(priceField, 'Enter a valid line price.');
       return;
     }
     if (barcode && !/^\d{8,14}$/.test(barcode)) {
-      $('#item-barcode-input').focus();
-      toast('A barcode must contain 8–14 digits.', 'error');
+      showFieldError($('#item-barcode-input'), 'A barcode must contain 8–14 digits.');
       return;
     }
 
@@ -3412,23 +3437,19 @@
     const firstDueDate = $('#recurring-first-date-input').value;
     const endDate = $('#recurring-end-date-input').value;
     if (!name) {
-      $('#recurring-name-input').focus();
-      toast('Give this recurring bill a name.', 'error');
+      showFieldError($('#recurring-name-input'), 'Give this recurring bill a name.');
       return;
     }
     if (!Number.isFinite(amount) || amount <= 0) {
-      $('#recurring-amount-input').focus();
-      toast('Enter an amount greater than zero.', 'error');
+      showFieldError($('#recurring-amount-input'), 'Enter an amount greater than zero.');
       return;
     }
     if (!firstDueDate) {
-      $('#recurring-first-date-input').focus();
-      toast('Choose the first due date.', 'error');
+      showFieldError($('#recurring-first-date-input'), 'Choose the first due date.');
       return;
     }
     if (endDate && endDate < firstDueDate) {
-      $('#recurring-end-date-input').focus();
-      toast('The end date must be after the first due date.', 'error');
+      showFieldError($('#recurring-end-date-input'), 'Choose an end date on or after the first due date.');
       return;
     }
 
@@ -4664,6 +4685,12 @@
       case 'open-upload':
         openUploadModal();
         break;
+      case 'choose-receipt-file':
+        $('#receipt-input').click();
+        break;
+      case 'use-receipt-camera':
+        $('#camera-input').click();
+        break;
       case 'manage-people':
         openPeopleEditor();
         break;
@@ -4917,6 +4944,13 @@
       event.target.value = '';
       handleItemPhoto(file);
     });
+
+    for (const form of ['#item-form', '#recurring-form', '#people-form'].map((selector) => $(selector))) {
+      form.addEventListener('input', (event) => {
+        if (event.target.getAttribute('aria-invalid') === 'true') clearFieldError(form);
+      });
+      form.closest('dialog').addEventListener('close', () => clearFieldError(form));
+    }
 
     $('#item-form').addEventListener('submit', (event) => {
       event.preventDefault();

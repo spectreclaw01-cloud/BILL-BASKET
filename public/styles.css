@@ -2273,13 +2273,9 @@ svg {
   font-size: 0.71rem;
 }
 
-.dropzone .button {
-  pointer-events: none;
-}
-
 .upload-alternatives {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr;
   gap: 9px;
   margin-top: 11px;
 }
@@ -3784,10 +3780,6 @@ svg {
   .receipt-empty-actions .button {
     width: 100%;
   }
-}
-
-.upload-alternatives:has(.alternative-button:only-child) {
-  grid-template-columns: 1fr;
 }
 
 /* Email reminders and workspace reset */
@@ -5704,3 +5696,19 @@ html[data-theme='dark'] body:has([data-household-app]) {
 .delete-receipt-copy p { margin-block: 0 8px; }
 #delete-receipt-description { font-weight: 700; overflow-wrap: anywhere; }
 #delete-receipt-error { color: var(--workspace-accent); }
+
+.dialog-field-error,
+.calm-receipt-detail .workspace-actions .split-blockers {
+  color: var(--danger);
+  font-weight: 650;
+}
+
+.modal [aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.split-blockers:focus {
+  outline: 2px solid var(--danger);
+  outline-offset: 3px;
+  border-radius: 3px;
+}
