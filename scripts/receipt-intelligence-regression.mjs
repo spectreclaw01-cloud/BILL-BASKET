@@ -298,8 +298,17 @@ const likelyFees = intelligence.reconcileReceipt({
   items: [{ id: 'one', name: 'Readable item', price: 10 }],
 });
 assert.equal(likelyFees.items.length, 1);
-assert.equal(likelyFees.reconciliation.status, 'fees');
-assert.equal(likelyFees.reconciliation.needsAction, false);
+assert.equal(likelyFees.reconciliation.status, 'incomplete');
+assert.equal(likelyFees.reconciliation.needsAction, true, 'Unverified fees must require review');
+
+const demoOverage = intelligence.reconcileReceipt({ total: 199.65, items: [{ name: 'Test items', price: 202 }] });
+assert.equal(demoOverage.reconciliation.status, 'conflict');
+assert.equal(demoOverage.reconciliation.needsAction, true);
+assert.equal(demoOverage.reconciliation.difference, -2.35);
+const printedConflict = intelligence.reconcileReceipt({ total: 199.65, subtotal: 202, tax: 0, items: [{ name: 'Test items', price: 202 }] });
+assert.equal(printedConflict.reconciliation.needsAction, true);
+const pennyGap = intelligence.reconcileReceipt({ total: 199.65, items: [{ name: 'Test items', price: 199.64 }] });
+assert.equal(pennyGap.reconciliation.needsAction, true);
 
 const unexplainedGap = intelligence.reconcileReceipt({
   total: 40,
