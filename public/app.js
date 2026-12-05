@@ -4238,9 +4238,8 @@
     const overlap = Math.round(tileHeight * 0.16);
     const stride = tileHeight - overlap;
     const tiles = [];
-    for (let y = 0; y < image.naturalHeight && tiles.length < 6; y += stride) {
+    for (let y = 0; y < image.naturalHeight; y += stride) {
       const height = Math.min(tileHeight, image.naturalHeight - y);
-      if (height < tileHeight * 0.35 && tiles.length) break;
       const canvas = document.createElement('canvas');
       canvas.width = image.naturalWidth;
       canvas.height = height;
