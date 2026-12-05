@@ -30,6 +30,14 @@
   // Conservative starter aliases. Household-confirmed aliases take precedence and
   // are the main source of store-specific accuracy over time.
   const STARTER_PRODUCTS = Object.freeze([
+    {"name":"BBQ Pork Fried Rice","category":"other","stores":["trader-joes"],"aliases":["FRIED RICE BBQ PORK"]},
+    {"name":"Jambalaya","category":"other","stores":["trader-joes"],"aliases":["JAMBALAYA"]},
+    {"name":"Brown Beech Mushrooms","category":"other","stores":["trader-joes"],"aliases":["R-MUSHROOMS BROWN BEECH"]},
+    {"name":"Holiday Sardine Cat Toy","category":"other","stores":["trader-joes"],"aliases":["HOL SARDINE CAT TOY"]},
+    {"name":"Organic Pho Bouillon","category":"other","stores":["trader-joes"],"aliases":["ORG PHO BOUILLON"]},
+    {"name":"Ginger Drink Mix","category":"other","stores":["trader-joes"],"aliases":["GINGER DRINK MIX"]},
+    {"name":"Extra Virgin Olive Oil Rich Taste","category":"other","stores":["trader-joes"],"aliases":["EVOO RICH TASTE"]},
+    {"name":"Ground Lamb","category":"other","stores":["trader-joes"],"aliases":["TF GROUND LAMB"]},
     { name: 'Bananas', category: 'produce', aliases: ['banana', 'bananas', 'org bananas', 'organic bananas', '4011', '94011'] },
     { name: 'Hass Avocado', category: 'produce', aliases: ['hass avocado', 'hass avocados', 'avocado', 'avocados', '4046', '4225'] },
     { name: 'Gala Apples', category: 'produce', aliases: ['gala apple', 'gala apples', '4133'] },
