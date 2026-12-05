@@ -3579,7 +3579,8 @@
         const enhanced = outputContext.getImageData(0, 0, outputCanvas.width, outputCanvas.height);
         const enhancedPixels = enhanced.data;
         for (let index = 0; index < enhancedPixels.length; index += 4) {
-          const gray = 0.299 * enhancedPixels[index] + 0.587 * enhancedPixels[index + 1] + 0.114 * enhancedPixels[index + 2];
+          const r = enhancedPixels[index], g = enhancedPixels[index + 1], b = enhancedPixels[index + 2];
+          const gray = r > g + 35 && r > b + 35 ? Math.max(r, g, b) : 0.299 * r + 0.587 * g + 0.114 * b;
           const value = Math.max(0, Math.min(255, Math.round((gray - 180) * 1.8 + 180)));
           enhancedPixels[index] = value;
           enhancedPixels[index + 1] = value;
@@ -4000,15 +4001,16 @@
     const largestAmount = monetaryAmounts.length ? Math.max(...monetaryAmounts) : 0;
     let total = 0;
     let totalSource = '';
+    const labeledTotals = new Set();
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index];
       if (!totalPattern.test(line) || excludedTotalPattern.test(line) || /\b(tax|vat|gst|mwst)\b/i.test(line)) continue;
       const amounts = priceMatches(line);
-      const nextAmounts = priceMatches(lines[index + 1] || '');
-      const amount = amounts.at(-1)?.amount || nextAmounts[0]?.amount;
+      const amount = amounts.at(-1)?.amount || standaloneAmount(lines[index + 1] || '');
       if (amount) {
         total = amount;
         totalSource = 'label';
+        labeledTotals.add(Math.round(amount * 100));
       }
     }
     if (!total && /\b(cash|change|payment|paid|visa|mastercard|debit|credit|f?['’]?ay)\b/i.test(fullText)) {
@@ -4113,6 +4115,7 @@
       subtotal,
       tax,
       totalSource,
+      totalConflict: labeledTotals.size > 1,
       monetaryAmountCount,
       largestAmount: roundMoney(largestAmount),
       rawText: fullText,
