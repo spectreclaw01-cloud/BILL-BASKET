@@ -570,7 +570,7 @@
     const total = roundMoney(Math.max(0, Number(parsed?.total) || 0));
     const printedSubtotal = roundMoney(Math.max(0, Number(parsed?.subtotal) || 0));
     const printedTax = roundMoney(Math.max(0, Number(parsed?.tax) || 0));
-    const itemsTotal = roundMoney(items.reduce((sum, item) => sum + Math.max(0, Number(item.price) || 0), 0));
+    const itemsTotal = roundMoney(items.reduce((sum, item) => sum + (Number(item.price) || 0), 0));
     const expectedSubtotal = printedSubtotal || (printedTax && total > printedTax ? roundMoney(total - printedTax) : 0);
     const unpricedCandidates = [...new Set((parsed?.unpricedCandidates || []).map((name) => cleanText(name, 90)).filter((name) => !nameNeedsAction(name)))];
     let difference = 0;
@@ -582,9 +582,14 @@
       status = 'ocr-total-conflict';
       needsAction = true;
       message = 'Scan passes detected different totals. Check the printed total against the detected items.';
-    } else if (expectedSubtotal) {
+    } else if (total && printedSubtotal && Math.round((printedSubtotal + printedTax) * 100) !== Math.round(total * 100)) {
+      status = 'conflict';
+      needsAction = true;
+      difference = roundMoney(total - printedSubtotal - printedTax);
+      message = 'Printed subtotal and tax do not equal the printed total. Verify all three amounts.';
+    } else if (expectedSubtotal && total) {
       difference = roundMoney(expectedSubtotal - itemsTotal);
-      if (difference > 0.02) {
+      if (difference > 0) {
         const inferredName = unpricedCandidates.length === 1 ? unpricedCandidates[0] : 'Unidentified receipt item';
         items.push({
           id: createId(),
@@ -607,7 +612,7 @@
         status = 'inferred';
         needsAction = true;
         message = `A missing ${difference.toFixed(2)} line was inferred from the printed subtotal and needs confirmation.`;
-      } else if (difference < -0.02) {
+      } else if (difference < 0) {
         status = 'conflict';
         needsAction = true;
         message = `Readable items exceed the printed subtotal by ${Math.abs(difference).toFixed(2)}. Check duplicated or misread prices.`;
@@ -615,7 +620,7 @@
     } else if (total) {
       difference = roundMoney(total - itemsTotal);
       const coverage = itemsTotal / total;
-      if (difference < -0.02) {
+      if (difference < 0) {
         status = 'conflict';
         needsAction = true;
         message = `Readable items exceed the receipt total by ${Math.abs(difference).toFixed(2)}. Check duplicated or misread prices.`;
@@ -627,8 +632,9 @@
         status = 'incomplete';
         needsAction = true;
         message = `${difference.toFixed(2)} of the total is not explained by readable item lines, tax, or a printed subtotal. Review the missing lines.`;
-      } else if (difference > 0.02) {
-        status = 'fees';
+      } else if (difference > 0) {
+        status = 'incomplete';
+        needsAction = true;
         message = `${difference.toFixed(2)} remains for tax, deposits, discounts, or fees; verify it against the photo.`;
       }
     } else if (items.length) {
