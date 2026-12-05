@@ -3624,6 +3624,26 @@
     return { displayImage, ocrImage: await autoCropReceipt(displayImage) };
   }
 
+  let receiptUploadQueue = Promise.resolve();
+  function queueReceiptFiles(files) {
+    const batch = Array.from(files || []);
+    receiptUploadQueue = receiptUploadQueue.catch(() => {}).then(async () => {
+      for (const file of batch) {
+        while (state.ocr || preparingReceipt) await new Promise(resolve => setTimeout(resolve, 250));
+        try {
+          await handleReceiptFile(file);
+        } catch (error) {
+          console.error('Queued receipt failed', error?.message || error);
+          state.ocr = null;
+          preparingReceipt = false;
+          renderAll();
+          toast('Receipt processing failed. Check the saved photo or retry.', 'error');
+        }
+      }
+    });
+    return receiptUploadQueue;
+  }
+
   async function handleReceiptFile(file) {
     if (!file) return;
     if (state.ocr || preparingReceipt) {
@@ -4680,7 +4700,7 @@
     event.preventDefault();
     const target = event.target.closest('#workspace-file-drop');
     target?.classList.remove('is-dragover');
-    if (target) handleReceiptFile(event.dataTransfer.files[0]);
+    if (target) queueReceiptFiles(event.dataTransfer.files);
   }
 
   function handleAction(action, target) {
@@ -4922,15 +4942,15 @@
     appMain.addEventListener('drop', handleFileDrop);
 
     $('#receipt-input').addEventListener('change', (event) => {
-      const file = event.target.files?.[0];
+      const files = Array.from(event.target.files || []);
       event.target.value = '';
-      handleReceiptFile(file);
+      queueReceiptFiles(files);
     });
 
     $('#camera-input').addEventListener('change', (event) => {
-      const file = event.target.files?.[0];
+      const files = Array.from(event.target.files || []);
       event.target.value = '';
-      handleReceiptFile(file);
+      queueReceiptFiles(files);
     });
 
     const dropzone = $('#dropzone');
@@ -4942,7 +4962,7 @@
     dropzone.addEventListener('drop', (event) => {
       event.preventDefault();
       dropzone.classList.remove('is-dragover');
-      handleReceiptFile(event.dataTransfer.files?.[0]);
+      queueReceiptFiles(event.dataTransfer.files);
     });
 
     $('#item-photo-input').addEventListener('change', (event) => {
