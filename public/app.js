@@ -3872,6 +3872,15 @@
     };
   }
 
+  function parsedReceiptExact(parsed) {
+    if (!parsed?.total || !parsed?.items?.length || parsed.totalSource !== 'label' || parsed.totalConflict) return false;
+    const cents = value => Math.round((Number(value) || 0) * 100);
+    const items = parsed.items.reduce((sum, item) => sum + cents(item.price), 0);
+    const tax = cents(parsed.tax);
+    const total = cents(parsed.total);
+    return items + tax === total && (!parsed.subtotal || cents(parsed.subtotal) === items);
+  }
+
   function parsedReceiptCoverage(parsed) {
     const subtotal = (Array.isArray(parsed?.items) ? parsed.items : [])
       .reduce((sum, item) => sum + Number(item.price || 0), 0);
@@ -4371,7 +4380,7 @@
           && !groceryNeedsDeeperPass
           && !structureNeedsDeeperPass
           && !tooManySuspiciousPaddleItems
-          && paddleCandidate.total && coverage >= 0.7 && coverage <= 1.15) {
+          && parsedReceiptExact(paddleCandidate)) {
           await applyParsedReceipt(receipt, paddleCandidate);
           return;
         }
@@ -4425,7 +4434,7 @@
         debugParsedReceipt('Tesseract cropped', croppedParsed);
         candidates.push(croppedParsed);
 
-        const croppedIsWeak = !croppedParsed.total || parsedReceiptQuality(croppedParsed) < 60
+        const croppedIsWeak = !parsedReceiptExact(croppedParsed) || parsedReceiptQuality(croppedParsed) < 60
           || parsedReceiptCoverage(croppedParsed) < 0.35
           || Number(croppedResult.data.confidence || 0) < 75;
         const croppedStore = ReceiptIntelligence.identifyStore(croppedParsed.merchant, croppedResult.data.text);
@@ -4465,7 +4474,7 @@
             debugParsedReceipt('Tesseract natural', naturalParsed);
             candidates.push(naturalParsed);
             const naturalStore = ReceiptIntelligence.identifyStore(naturalParsed.merchant, naturalResult.data.text);
-            if (!naturalParsed.total || (naturalStore && (naturalParsed.items.length < 3 || parsedReceiptCoverage(naturalParsed) < 0.95))) {
+            if (!parsedReceiptExact(naturalParsed) || (naturalStore && (naturalParsed.items.length < 3 || parsedReceiptCoverage(naturalParsed) < 0.95))) {
               updateOcrUI(0.72, 'Correcting shadows and reading each section…');
               const adaptiveTiles = await receiptOcrTiles(naturalCropUrl, true);
               if (adaptiveTiles.length > 1) {
@@ -4509,15 +4518,14 @@
         const coverage = parsedReceiptCoverage(candidate);
         return Number(candidate?.total) > 0
           && candidate?.items?.length >= 1
-          && coverage >= 0.7
-          && coverage <= 1.15
+          && parsedReceiptExact(candidate)
           && !parsedReceiptStructureNeedsReview(candidate);
       });
       const candidatePool = reconciledCandidates.length ? reconciledCandidates : candidates;
       let bestParsed = candidatePool.reduce((best, candidate) => (
         parsedReceiptQuality(candidate) > parsedReceiptQuality(best) ? candidate : best
       ), candidatePool[0] || { merchant: 'Scanned receipt', date: localISO(), total: 0, items: [] });
-      if (parsedReceiptQuality(paddleCandidate) < 45) {
+      if (!parsedReceiptExact(bestParsed) || parsedReceiptQuality(paddleCandidate) < 45) {
         bestParsed = ReceiptIntelligence.retainItemsWithUncertainTotal(bestParsed, candidates);
       }
       await applyParsedReceipt(receipt, bestParsed);
