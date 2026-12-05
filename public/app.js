@@ -4211,6 +4211,23 @@
     context.putImageData(imageData, 0, 0);
   }
 
+  function mergeReceiptTileText(parts) {
+    const lines = [];
+    const normalize = line => line.trim().replace(/\s+/g, ' ').toLowerCase();
+    for (const part of parts) {
+      const next = String(part || '').split(/\r?\n/).filter(line => line.trim());
+      let overlap = 0;
+      for (let n = Math.min(20, lines.length, next.length); n >= 2; n--) {
+        if (lines.slice(-n).every((line, i) => normalize(line) === normalize(next[i]))) {
+          overlap = n;
+          break;
+        }
+      }
+      lines.push(...next.slice(overlap));
+    }
+    return lines.join('\n');
+  }
+
   async function receiptOcrTiles(imageUrl, adaptive = false) {
     const image = await loadImageElement(imageUrl);
     if (image.naturalHeight < 2200 || image.naturalHeight < image.naturalWidth * 1.35) return [];
@@ -4472,12 +4489,12 @@
               tileTexts.push(tileResult.data.text || '');
               tileConfidence += Number(tileResult.data.confidence || 0);
             }
-            const combinedTileText = tileTexts.join('\n');
+            const combinedTileText = mergeReceiptTileText(tileTexts);
             debugOcrText('Tesseract tiled', combinedTileText);
             if (forceBackupScanner) console.info('Backup OCR tiled text', combinedTileText);
             const tiledParsed = parseReceiptText(combinedTileText, {
               confidence: tileConfidence / tiles.length,
-              dedupeRepeatedLines: true
+              dedupeRepeatedLines: false
             });
             debugParsedReceipt('Tesseract tiled', tiledParsed);
             candidates.push(tiledParsed);
@@ -4505,12 +4522,12 @@
                   adaptiveTexts.push(adaptiveResult.data.text || '');
                   adaptiveConfidence += Number(adaptiveResult.data.confidence || 0);
                 }
-                const adaptiveText = adaptiveTexts.join('\n');
+                const adaptiveText = mergeReceiptTileText(adaptiveTexts);
                 debugOcrText('Tesseract adaptive tiles', adaptiveText);
                 if (forceBackupScanner) console.info('Backup OCR adaptive tiled text', adaptiveText);
                 const adaptiveParsed = parseReceiptText(adaptiveText, {
                   confidence: adaptiveConfidence / adaptiveTiles.length,
-                  dedupeRepeatedLines: true
+                  dedupeRepeatedLines: false
                 });
                 debugParsedReceipt('Tesseract adaptive tiles', adaptiveParsed);
                 candidates.push(adaptiveParsed);
